@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <circle cx="64" cy="64" r="56" fill="#1d4d73" stroke="#7dd3fc" stroke-width="6"/>
+  <circle cx="64" cy="64" r="46" fill="#266494"/>
+  <!-- Ice snowflake / seal citizen emblem -->
+  <path d="M64 26 L64 102 M26 64 L102 64 M37 37 L91 91 M91 37 L37 91" stroke="#e0f2fe" stroke-width="7" stroke-linecap="round"/>
+  <circle cx="64" cy="64" r="14" fill="#ffffff" stroke="#38bdf8" stroke-width="4"/>
+</svg>

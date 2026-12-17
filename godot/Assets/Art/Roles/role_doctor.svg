@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <circle cx="64" cy="64" r="56" fill="#14634b" stroke="#6ee7b7" stroke-width="6"/>
+  <!-- Shield + Medical Cross -->
+  <path d="M64 22 L98 34 L94 72 C90 92 76 102 64 108 C52 102 38 92 34 72 L30 34 Z" fill="#1f8c69" stroke="#ecfdf5" stroke-width="5" stroke-linejoin="round"/>
+  <rect x="56" y="42" width="16" height="44" rx="4" fill="#ffffff"/>
+  <rect x="42" y="56" width="44" height="16" rx="4" fill="#ffffff"/>
+</svg>

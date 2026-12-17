@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <radialGradient id="bodyGrad" cx="45%" cy="35%" r="65%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="72%" stop-color="#eef5fa"/>
+      <stop offset="100%" stop-color="#cde0ee"/>
+    </radialGradient>
+    <linearGradient id="bucketGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#94a3b8"/>
+      <stop offset="50%" stop-color="#e2e8f0"/>
+      <stop offset="100%" stop-color="#64748b"/>
+    </linearGradient>
+  </defs>
+  <ellipse cx="128" cy="222" rx="76" ry="16" fill="#0d2538" opacity="0.28"/>
+  <ellipse cx="58" cy="186" rx="28" ry="15" transform="rotate(-24 58 186)" fill="#d6e8f4" stroke="#24425c" stroke-width="6"/>
+  <ellipse cx="198" cy="186" rx="28" ry="15" transform="rotate(24 198 186)" fill="#d6e8f4" stroke="#24425c" stroke-width="6"/>
+  <path d="M54 168 C48 112 76 68 128 68 C180 68 208 112 202 168 C198 206 168 220 128 220 C88 220 58 206 54 168 Z" fill="url(#bodyGrad)" stroke="#24425c" stroke-width="7"/>
+  <!-- Tilted Metal Fish Bucket on head -->
+  <g transform="rotate(-8 128 72)">
+    <path d="M84 26 L172 26 L186 96 L70 96 Z" fill="url(#bucketGrad)" stroke="#334155" stroke-width="6" stroke-linejoin="round"/>
+    <ellipse cx="128" cy="96" rx="62" ry="11" fill="#cbd5e1" stroke="#334155" stroke-width="5"/>
+    <path d="M78 58 L178 58 M74 76 L182 76" stroke="#475569" stroke-width="3.5"/>
+    <!-- Fish tail peeking out! -->
+    <path d="M158 98 L178 116 L166 122 L152 104 Z" fill="#60a5fa" stroke="#1e3a8a" stroke-width="3.5"/>
+  </g>
+  <!-- Face -->
+  <circle cx="96" cy="134" r="12" fill="#1b3044"/>
+  <circle cx="92" cy="130" r="4.5" fill="#ffffff"/>
+  <circle cx="160" cy="134" r="12" fill="#1b3044"/>
+  <circle cx="156" cy="130" r="4.5" fill="#ffffff"/>
+  <ellipse cx="78" cy="152" rx="13" ry="8" fill="#ff9eb5" opacity="0.65"/>
+  <ellipse cx="178" cy="152" rx="13" ry="8" fill="#ff9eb5" opacity="0.65"/>
+  <ellipse cx="128" cy="154" rx="24" ry="15" fill="#ffffff" stroke="#bdd5e6" stroke-width="3"/>
+  <ellipse cx="128" cy="147" rx="9" ry="6" fill="#24425c"/>
+  <path d="M116 157 Q122 164 128 156 Q134 164 140 157" fill="none" stroke="#24425c" stroke-width="4" stroke-linecap="round"/>
+</svg>

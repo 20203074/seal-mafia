@@ -1,0 +1,45 @@
+# ==========================================
+# .NET / C# / Visual Studio / Rider / VSCode
+# ==========================================
+bin/
+obj/
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.csproj.old
+TestResults/
+*.trx
+*.coverage
+
+# ==========================================
+# Godot 4 (.NET)
+# ==========================================
+godot/.godot/
+godot/.mono/
+godot/export_presets.cfg
+.godot/
+.mono/
+export_presets.cfg
+*.translation
+
+# ==========================================
+# E2E 녹화 산출물 & 전처리 전 원본 고해상도 아트
+# ==========================================
+artifacts/
+skin/
+
+# ==========================================
+# Python & OS 임시 파일
+# ==========================================
+**/__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.DS_Store
+Thumbs.db
+desktop.ini

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <circle cx="64" cy="64" r="56" fill="#1e3a8a" stroke="#fbbf24" stroke-width="6"/>
+  <circle cx="64" cy="64" r="46" fill="#2548a8"/>
+  <!-- Golden Sheriff Star -->
+  <polygon points="64,22 74,48 102,48 80,66 88,94 64,77 40,94 48,66 26,48 54,48" fill="#fcd34d" stroke="#78350f" stroke-width="4" stroke-linejoin="round"/>
+  <circle cx="64" cy="62" r="9" fill="#fef9c3"/>
+</svg>

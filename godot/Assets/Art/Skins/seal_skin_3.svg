@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <radialGradient id="bodyGrad" cx="45%" cy="35%" r="65%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="70%" stop-color="#f5f8fc"/>
+      <stop offset="100%" stop-color="#d5e5f2"/>
+    </radialGradient>
+    <linearGradient id="goldGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffe76b"/>
+      <stop offset="100%" stop-color="#e59d17"/>
+    </linearGradient>
+  </defs>
+  <ellipse cx="128" cy="222" rx="76" ry="16" fill="#0d2538" opacity="0.28"/>
+  <ellipse cx="58" cy="186" rx="28" ry="15" transform="rotate(-24 58 186)" fill="#d6e8f4" stroke="#24425c" stroke-width="6"/>
+  <ellipse cx="198" cy="186" rx="28" ry="15" transform="rotate(24 198 186)" fill="#d6e8f4" stroke="#24425c" stroke-width="6"/>
+  <path d="M54 168 C48 112 76 68 128 68 C180 68 208 112 202 168 C198 206 168 220 128 220 C88 220 58 206 54 168 Z" fill="url(#bodyGrad)" stroke="#24425c" stroke-width="7"/>
+  <!-- Golden Royal Crown -->
+  <path d="M84 82 L76 34 L106 58 L128 24 L150 58 L180 34 L172 82 Z" fill="url(#goldGrad)" stroke="#7c4e08" stroke-width="6" stroke-linejoin="round"/>
+  <rect x="82" y="72" width="92" height="16" rx="6" fill="#f7be2c" stroke="#7c4e08" stroke-width="5"/>
+  <circle cx="128" cy="56" r="7" fill="#e63946" stroke="#7c4e08" stroke-width="2.5"/>
+  <circle cx="101" cy="67" r="5" fill="#38bdf8" stroke="#7c4e08" stroke-width="2"/>
+  <circle cx="155" cy="67" r="5" fill="#38bdf8" stroke="#7c4e08" stroke-width="2"/>
+  <!-- Face -->
+  <circle cx="96" cy="130" r="12" fill="#1b3044"/>
+  <circle cx="92" cy="126" r="4.5" fill="#ffffff"/>
+  <circle cx="160" cy="130" r="12" fill="#1b3044"/>
+  <circle cx="156" cy="126" r="4.5" fill="#ffffff"/>
+  <ellipse cx="78" cy="148" rx="13" ry="8" fill="#ff9eb5" opacity="0.65"/>
+  <ellipse cx="178" cy="148" rx="13" ry="8" fill="#ff9eb5" opacity="0.65"/>
+  <ellipse cx="128" cy="150" rx="24" ry="15" fill="#ffffff" stroke="#bdd5e6" stroke-width="3"/>
+  <ellipse cx="128" cy="143" rx="9" ry="6" fill="#24425c"/>
+  <path d="M116 153 Q122 160 128 152 Q134 160 140 153" fill="none" stroke="#24425c" stroke-width="4" stroke-linecap="round"/>
+</svg>

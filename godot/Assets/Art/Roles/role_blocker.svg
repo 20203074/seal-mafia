@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <circle cx="64" cy="64" r="56" fill="#4c1d4b" stroke="#f472b6" stroke-width="6"/>
+  <circle cx="64" cy="64" r="46" fill="#662464"/>
+  <!-- Lock + Prohibition Ring -->
+  <path d="M46 58 L46 44 C46 34 82 34 82 44 L82 58" fill="none" stroke="#fce7f3" stroke-width="7" stroke-linecap="round"/>
+  <rect x="38" y="56" width="52" height="40" rx="8" fill="#f43f5e" stroke="#fce7f3" stroke-width="5"/>
+  <circle cx="64" cy="73" r="6" fill="#ffffff"/>
+  <path d="M64 78 L64 88" stroke="#ffffff" stroke-width="5" stroke-linecap="round"/>
+</svg>

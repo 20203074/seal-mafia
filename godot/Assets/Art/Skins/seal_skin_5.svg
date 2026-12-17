@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <radialGradient id="bodyGrad" cx="45%" cy="35%" r="65%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="72%" stop-color="#e9f6fc"/>
+      <stop offset="100%" stop-color="#c3e1f2"/>
+    </radialGradient>
+  </defs>
+  <ellipse cx="128" cy="222" rx="76" ry="16" fill="#0d2538" opacity="0.28"/>
+  <!-- Yellow Snorkel tube -->
+  <path d="M196 158 L214 158 C224 158 226 150 226 138 L226 50 C226 42 220 38 214 38" fill="none" stroke="#facc15" stroke-width="14" stroke-linecap="round"/>
+  <path d="M196 158 L214 158 C224 158 226 150 226 138 L226 50 C226 42 220 38 214 38" fill="none" stroke="#854d0e" stroke-width="4" stroke-linecap="round" opacity="0.6"/>
+  <circle cx="222" cy="24" r="7" fill="#bae6fd" opacity="0.85"/>
+  <circle cx="236" cy="36" r="5" fill="#bae6fd" opacity="0.75"/>
+  <ellipse cx="58" cy="186" rx="28" ry="15" transform="rotate(-24 58 186)" fill="#cde6f4" stroke="#24425c" stroke-width="6"/>
+  <ellipse cx="198" cy="186" rx="28" ry="15" transform="rotate(24 198 186)" fill="#cde6f4" stroke="#24425c" stroke-width="6"/>
+  <path d="M54 166 C48 110 76 62 128 62 C180 62 208 110 202 166 C198 206 168 220 128 220 C88 220 58 206 54 166 Z" fill="url(#bodyGrad)" stroke="#24425c" stroke-width="7"/>
+  <!-- Diving Mask / Goggles -->
+  <rect x="64" y="102" width="128" height="44" rx="20" fill="#38bdf8" stroke="#0c4a6e" stroke-width="6"/>
+  <rect x="74" y="110" width="108" height="28" rx="13" fill="#e0f7ff" stroke="#0c4a6e" stroke-width="3"/>
+  <circle cx="98" cy="124" r="10" fill="#1b3044"/>
+  <circle cx="95" cy="121" r="3.5" fill="#ffffff"/>
+  <circle cx="158" cy="124" r="10" fill="#1b3044"/>
+  <circle cx="155" cy="121" r="3.5" fill="#ffffff"/>
+  <path d="M84 114 L94 134 M168 114 L176 128" stroke="#ffffff" stroke-width="4" opacity="0.7" stroke-linecap="round"/>
+  <!-- Snout -->
+  <ellipse cx="128" cy="158" rx="22" ry="14" fill="#ffffff" stroke="#bdd5e6" stroke-width="3"/>
+  <ellipse cx="128" cy="152" rx="8" ry="5" fill="#24425c"/>
+  <path d="M118 161 Q128 167 138 161" fill="none" stroke="#24425c" stroke-width="4" stroke-linecap="round"/>
+</svg>

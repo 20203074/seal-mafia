@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <radialGradient id="bodyGrad" cx="45%" cy="35%" r="65%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="72%" stop-color="#edf6fa"/>
+      <stop offset="100%" stop-color="#cde2ee"/>
+    </radialGradient>
+  </defs>
+  <ellipse cx="128" cy="222" rx="76" ry="16" fill="#0d2538" opacity="0.28"/>
+  <ellipse cx="58" cy="186" rx="28" ry="15" transform="rotate(-24 58 186)" fill="#d6e9f5" stroke="#24425c" stroke-width="6"/>
+  <ellipse cx="198" cy="186" rx="28" ry="15" transform="rotate(24 198 186)" fill="#d6e9f5" stroke="#24425c" stroke-width="6"/>
+  <path d="M54 166 C48 110 76 62 128 62 C180 62 208 110 202 166 C198 206 168 220 128 220 C88 220 58 206 54 166 Z" fill="url(#bodyGrad)" stroke="#24425c" stroke-width="7"/>
+  <!-- Eyes & face -->
+  <circle cx="96" cy="118" r="12" fill="#1b3044"/>
+  <circle cx="92" cy="114" r="4.5" fill="#ffffff"/>
+  <circle cx="160" cy="118" r="12" fill="#1b3044"/>
+  <circle cx="156" cy="114" r="4.5" fill="#ffffff"/>
+  <ellipse cx="78" cy="136" rx="13" ry="8" fill="#ff9eb5" opacity="0.65"/>
+  <ellipse cx="178" cy="136" rx="13" ry="8" fill="#ff9eb5" opacity="0.65"/>
+  <ellipse cx="128" cy="138" rx="23" ry="14" fill="#ffffff" stroke="#bdd5e6" stroke-width="3"/>
+  <ellipse cx="128" cy="132" rx="9" ry="6" fill="#24425c"/>
+  <path d="M116 141 Q122 148 128 140 Q134 148 140 141" fill="none" stroke="#24425c" stroke-width="4" stroke-linecap="round"/>
+  <!-- Cozy Striped Emerald Scarf -->
+  <path d="M60 156 Q128 180 196 156 L200 182 Q128 206 56 182 Z" fill="#22a57a" stroke="#125541" stroke-width="6" stroke-linejoin="round"/>
+  <path d="M88 166 L85 189 M116 172 L116 195 M144 172 L144 195 M172 166 L175 189" stroke="#fef3c7" stroke-width="7"/>
+  <!-- Scarf tail -->
+  <path d="M152 178 L184 176 L194 222 L158 220 Z" fill="#28b889" stroke="#125541" stroke-width="6" stroke-linejoin="round"/>
+  <path d="M158 198 L188 198 M161 212 L191 212" stroke="#fef3c7" stroke-width="6"/>
+</svg>
