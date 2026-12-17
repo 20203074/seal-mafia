@@ -90,3 +90,12 @@ public sealed record QuickPingPacket(
     QuickPingType PingType,
     long? TargetPlayerId,
     bool IsFromSpectator);
+
+/// <summary>
+/// Host(Peer ID 1)의 VoiceRoutingPolicy 보안 검증을 통과해 1:1 RpcId로 전달된 압축 음성 프레임.
+/// </summary>
+public sealed record VoiceFramePacket(
+    long SenderPeerId,
+    VoiceChannelKind Channel,
+    uint SequenceNumber,
+    byte[] AdpcmPayload);

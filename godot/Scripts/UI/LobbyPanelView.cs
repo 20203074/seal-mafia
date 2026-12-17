@@ -56,11 +56,13 @@ public partial class LobbyPanelView : VBoxContainer
     private Button _nightMinusButton = null!;
     private Label _nightValueLabel = null!;
     private Button _nightPlusButton = null!;
+    private Button _nightPredatorVoiceButton = null!;
     private Label _roleSetupStatusLabel = null!;
     private Button _resetPresetButton = null!;
     private readonly Dictionary<RoleId, (TextureRect Icon, Label NameLabel, Label CountLabel, Button MinusBtn, Button PlusBtn)> _roleSetupRows = new();
 
     public string DisplayedTimerSummaryText => _timerSummaryLabel?.Text ?? string.Empty;
+    public string NightPredatorVoiceStatusText => _nightPredatorVoiceButton?.Text ?? string.Empty;
 
     // 중앙: 유빙/플로트 받침 위 물범 대형 미리보기 + 8종 선택 그리드
     private TextureRect _previewPedestalRect = null!;
@@ -98,6 +100,7 @@ public partial class LobbyPanelView : VBoxContainer
         _securityBridge.OnPlayersUpdated += HandlePlayersUpdated;
         _securityBridge.OnRoleSetupUpdated += HandleRoleSetupUpdated;
         _securityBridge.OnTimerConfigUpdated += HandleTimerConfigUpdated;
+        _securityBridge.OnVoiceSettingsUpdated += HandleVoiceSettingsUpdated;
         _securityBridge.OnPhaseChanged += HandlePhaseChanged;
 
         _stateMachine.OnErrorMessage += HandleErrorMessage;
@@ -109,6 +112,7 @@ public partial class LobbyPanelView : VBoxContainer
         RefreshPlayerList(_securityBridge.PublicPlayers.Values);
         RefreshRoleSetupRows(_securityBridge.CurrentRoleSetup);
         RefreshTimerConfigUi(_securityBridge.CurrentTimerConfig);
+        RefreshVoiceSettingsUi(_securityBridge.CurrentVoiceSettings);
         RefreshFeedToggleButton();
         ApplyThemeColors(_themeManager.CurrentTheme);
         Visible = _securityBridge.CurrentPhaseSnapshot.Phase == GamePhase.Lobby;
@@ -138,6 +142,7 @@ public partial class LobbyPanelView : VBoxContainer
             _securityBridge.OnPlayersUpdated -= HandlePlayersUpdated;
             _securityBridge.OnRoleSetupUpdated -= HandleRoleSetupUpdated;
             _securityBridge.OnTimerConfigUpdated -= HandleTimerConfigUpdated;
+            _securityBridge.OnVoiceSettingsUpdated -= HandleVoiceSettingsUpdated;
             _securityBridge.OnPhaseChanged -= HandlePhaseChanged;
         }
 
@@ -298,7 +303,7 @@ public partial class LobbyPanelView : VBoxContainer
         columnsRow.AddThemeConstantOverride("separation", 14);
         AddChild(columnsRow);
 
-        // 2-A. 좌측 칼럼: 무대 테마 + 경기 시간 설정 + 7종 역할 수량 커스텀
+        // 2-A. 좌측 칼럼: 무대 테마 + 경기 시간 + 야간 포식자 음성 밀담 + 7종 역할 수량 커스텀 (7인 좁은 창 스크롤 대응)
         _leftPanel = new PanelContainer
         {
             Name = "RoomSettingsPanel",
@@ -308,9 +313,22 @@ public partial class LobbyPanelView : VBoxContainer
         };
         columnsRow.AddChild(_leftPanel);
 
-        var leftVBox = new VBoxContainer { Name = "RoomSettingsVBox" };
-        leftVBox.AddThemeConstantOverride("separation", 5);
-        _leftPanel.AddChild(leftVBox);
+        var leftScroll = new ScrollContainer
+        {
+            Name = "RoomSettingsScroll",
+            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill
+        };
+        _leftPanel.AddChild(leftScroll);
+
+        var leftVBox = new VBoxContainer
+        {
+            Name = "RoomSettingsVBox",
+            SizeFlagsHorizontal = SizeFlags.ExpandFill
+        };
+        leftVBox.AddThemeConstantOverride("separation", 4);
+        leftScroll.AddChild(leftVBox);
 
         var themeHeader = new Label { Text = "무대 테마 선택" };
         themeHeader.AddThemeFontSizeOverride("font_size", 16);
@@ -441,6 +459,41 @@ public partial class LobbyPanelView : VBoxContainer
         };
         fineTuneRow.AddChild(_nightPlusButton);
 
+        // 야간 포식자 음성 밀담 ON/OFF (기본 ON, Host 전환 -> 전체 클라이언트 동기화)
+        var voiceRuleRow = new HBoxContainer { Name = "NightPredatorVoiceRow" };
+        voiceRuleRow.AddThemeConstantOverride("separation", 6);
+        leftVBox.AddChild(voiceRuleRow);
+
+        var voiceRuleLabel = new Label
+        {
+            Text = "🎙️ 야간 포식자 음성 밀담",
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            ClipText = true
+        };
+        voiceRuleLabel.AddThemeFontSizeOverride("font_size", 13);
+        voiceRuleRow.AddChild(voiceRuleLabel);
+
+        _nightPredatorVoiceButton = new Button
+        {
+            Name = "NightPredatorVoiceToggleBtn",
+            Text = "ON",
+            CustomMinimumSize = new Vector2(64, 26),
+            Disabled = true
+        };
+        _nightPredatorVoiceButton.AddThemeFontSizeOverride("font_size", 12);
+        _nightPredatorVoiceButton.Pressed += () =>
+        {
+            if (_securityBridge is null || _stateMachine is null)
+            {
+                return;
+            }
+
+            _audioManager?.PlayUiClick();
+            var nextAllow = !_securityBridge.CurrentVoiceSettings.AllowNightPredatorVoice;
+            _stateMachine.HostSetAllowNightPredatorVoice(nextAllow);
+        };
+        voiceRuleRow.AddChild(_nightPredatorVoiceButton);
+
         leftVBox.AddChild(new HSeparator());
 
         var roleTopRow = new HBoxContainer();
@@ -479,19 +532,12 @@ public partial class LobbyPanelView : VBoxContainer
         _roleSetupStatusLabel.AddThemeFontSizeOverride("font_size", 13);
         leftVBox.AddChild(_roleSetupStatusLabel);
 
-        var roleScroll = new ScrollContainer
-        {
-            SizeFlagsHorizontal = SizeFlags.ExpandFill,
-            SizeFlagsVertical = SizeFlags.ExpandFill
-        };
-        leftVBox.AddChild(roleScroll);
-
         var roleRowsBox = new VBoxContainer
         {
             SizeFlagsHorizontal = SizeFlags.ExpandFill
         };
         roleRowsBox.AddThemeConstantOverride("separation", 3);
-        roleScroll.AddChild(roleRowsBox);
+        leftVBox.AddChild(roleRowsBox);
 
         foreach (var role in CustomRoleSetup.AllRoles)
         {
@@ -1081,6 +1127,11 @@ public partial class LobbyPanelView : VBoxContainer
         RefreshTimerConfigUi(config);
     }
 
+    private void HandleVoiceSettingsUpdated(VoiceRoomSettings settings)
+    {
+        RefreshVoiceSettingsUi(settings);
+    }
+
     private void HandlePhaseChanged(PhaseSnapshot snapshot)
     {
         Visible = snapshot.Phase == GamePhase.Lobby;
@@ -1209,10 +1260,12 @@ public partial class LobbyPanelView : VBoxContainer
         _dayPlusButton.Disabled = !canEditRoles;
         _nightMinusButton.Disabled = !canEditRoles;
         _nightPlusButton.Disabled = !canEditRoles;
+        _nightPredatorVoiceButton.Disabled = !canEditRoles;
 
         if (_securityBridge is not null)
         {
             RefreshTimerConfigUi(_securityBridge.CurrentTimerConfig);
+            RefreshVoiceSettingsUi(_securityBridge.CurrentVoiceSettings);
         }
 
         _startGameButton.Visible = isHost;
@@ -1343,6 +1396,15 @@ public partial class LobbyPanelView : VBoxContainer
                 ? new Color(1.0f, 0.94f, 0.50f, 1.0f)
                 : new Color(0.82f, 0.88f, 0.96f, 0.88f);
         }
+    }
+
+    private void RefreshVoiceSettingsUi(VoiceRoomSettings settings)
+    {
+        var enabled = settings.AllowNightPredatorVoice;
+        _nightPredatorVoiceButton.Text = enabled ? "ON" : "OFF";
+        _nightPredatorVoiceButton.Modulate = enabled
+            ? new Color(0.42f, 1.0f, 0.72f, 1.0f)
+            : new Color(0.95f, 0.56f, 0.58f, 0.90f);
     }
 
     private bool TryValidateNickname(bool allowEmpty, out string? nickname, out string errorMessage)

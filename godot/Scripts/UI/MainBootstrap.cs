@@ -18,6 +18,7 @@ public partial class MainBootstrap : Control
     public const string StateMachineNodeName = "GameStateMachine";
     public const string StageBackdropNodeName = "StageBackdropNode";
     public const string AudioManagerNodeName = "AudioManagerNode";
+    public const string VoiceChatManagerNodeName = "VoiceChatManagerNode";
     public const string ThemeApplierNodeName = "ThemeApplier";
     public const string LobbyPanelNodeName = "LobbyPanelView";
     public const string TableHudNodeName = "TableHudView";
@@ -84,6 +85,12 @@ public partial class MainBootstrap : Control
             Name = AudioManagerNodeName
         };
         AddChild(audioManager);
+
+        var voiceChatManager = new VoiceChatManagerNode
+        {
+            Name = VoiceChatManagerNodeName
+        };
+        AddChild(voiceChatManager);
 
         // 4. 전체 폭 메인 스테이지 (로비/원형 테이블이 항상 화면 정중앙 100% 점유)
         var rootMargin = new MarginContainer
@@ -165,9 +172,10 @@ public partial class MainBootstrap : Control
             stageBackdrop);
 
         audioManager.Initialize(securityBridge, themeManager);
-        settingsModalView.Initialize(securityBridge, themeManager, audioManager, settingsStore);
+        voiceChatManager.Initialize(securityBridge, settingsStore, isAutoPlayMode: isAutoPlay);
+        settingsModalView.Initialize(securityBridge, themeManager, audioManager, settingsStore, voiceChatManager);
         lobbyPanelView.Initialize(securityBridge, stateMachine, themeManager, audioManager);
-        tableHudView.Initialize(securityBridge, stateMachine, themeManager, audioManager);
+        tableHudView.Initialize(securityBridge, stateMachine, themeManager, audioManager, voiceChatManager, settingsStore);
         nightLogView.Initialize(securityBridge, themeManager);
         SyncFeedBadges();
 
@@ -192,7 +200,8 @@ public partial class MainBootstrap : Control
                 tableHudView,
                 nightLogView,
                 settingsModalView,
-                audioManager);
+                audioManager,
+                voiceChatManager);
         }
     }
 

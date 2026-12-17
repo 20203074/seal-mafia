@@ -26,6 +26,8 @@ public partial class TableHudView : VBoxContainer
     private GameStateMachine? _stateMachine;
     private ThemeManager? _themeManager;
     private AudioManagerNode? _audioManager;
+    private VoiceChatManagerNode? _voiceManager;
+    private UserSettingsStore? _settings;
 
     // 상단 HUD
     private Label _phaseBadgeLabel = null!;
@@ -75,6 +77,12 @@ public partial class TableHudView : VBoxContainer
     private Label _myRoleDescLabel = null!;
     private LineEdit _chatInputEdit = null!;
     private Button _chatSendButton = null!;
+    private PanelContainer _voiceChannelBadgePanel = null!;
+    private StyleBoxFlat _voiceChannelBadgeStyle = null!;
+    private Label _voiceChannelBadgeLabel = null!;
+    private Button _micMuteButton = null!;
+    private Label _voiceModeLabel = null!;
+    private ProgressBar _voiceLevelBar = null!;
     private Button _earlyVoteSkipButton = null!;
     private Button _skipVoteButton = null!;
     private Label _actionStatusLabel = null!;
@@ -82,6 +90,32 @@ public partial class TableHudView : VBoxContainer
 
     public string DisplayedTimerText => _timerValueLabel?.Text ?? string.Empty;
     public string EarlyVoteSkipButtonText => _earlyVoteSkipButton?.Text ?? string.Empty;
+    public string DisplayedVoiceChannelText => _voiceChannelBadgeLabel?.Text ?? string.Empty;
+
+    public bool IsSeatShowingSpeakingRing(long peerId, out VoiceChannelKind channel)
+    {
+        if (_seatNodes.TryGetValue(peerId, out var seat) && seat.IsSpeakingVisualActive)
+        {
+            channel = seat.ActiveSpeakingChannel;
+            return true;
+        }
+
+        channel = VoiceChannelKind.Muted;
+        return false;
+    }
+
+    public bool HasAnySpeakingRingActive()
+    {
+        foreach (var seat in _seatNodes.Values)
+        {
+            if (seat.IsSpeakingVisualActive)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     private readonly List<LobbyPlayerInfo> _players = new();
     private readonly Dictionary<long, TableSeatNode> _seatNodes = new();
@@ -105,7 +139,9 @@ public partial class TableHudView : VBoxContainer
         SessionSecurityBridge securityBridge,
         GameStateMachine stateMachine,
         ThemeManager themeManager,
-        AudioManagerNode? audioManager = null)
+        AudioManagerNode? audioManager = null,
+        VoiceChatManagerNode? voiceManager = null,
+        UserSettingsStore? settings = null)
     {
         EnsureUiBuilt();
         Unsubscribe();
@@ -114,6 +150,8 @@ public partial class TableHudView : VBoxContainer
         _stateMachine = stateMachine;
         _themeManager = themeManager;
         _audioManager = audioManager;
+        _voiceManager = voiceManager;
+        _settings = settings;
 
         _securityBridge.OnPhaseChanged += HandlePhaseChanged;
         _securityBridge.OnTimerUpdated += HandleTimerUpdated;
@@ -125,11 +163,20 @@ public partial class TableHudView : VBoxContainer
         _securityBridge.OnLiveDayVoteTallyUpdated += HandleLiveDayVoteTallyUpdated;
         _securityBridge.OnPublicDayVoteReportReceived += HandlePublicDayVoteReport;
         _securityBridge.OnEarlyVoteSkipUpdated += HandleEarlyVoteSkipUpdated;
+        _securityBridge.OnVoiceSettingsUpdated += HandleVoiceSettingsUpdated;
+        _securityBridge.OnHotMicCutoffStarted += HandleHotMicCutoffStarted;
         _securityBridge.OnGameResultReceived += HandleGameResult;
         _securityBridge.OnChatMessageReceived += HandleChatMessageReceived;
         _securityBridge.OnQuickPingReceived += HandleQuickPingReceived;
         _securityBridge.OnSessionDisconnected += HandleSessionDisconnected;
         _themeManager.OnThemeChanged += HandleThemeChanged;
+
+        if (_voiceManager is not null)
+        {
+            _voiceManager.OnPeerSpeakingChanged += HandlePeerSpeakingChanged;
+            _voiceManager.OnLocalMicStateUpdated += HandleLocalMicStateUpdated;
+            _voiceManager.OnVoiceConfigOrMuteChanged += RefreshVoiceControls;
+        }
 
         _currentPhase = _securityBridge.CurrentPhaseSnapshot;
         _localAssignment = _securityBridge.LocalRoleAssignment;
@@ -174,10 +221,19 @@ public partial class TableHudView : VBoxContainer
             _securityBridge.OnLiveDayVoteTallyUpdated -= HandleLiveDayVoteTallyUpdated;
             _securityBridge.OnPublicDayVoteReportReceived -= HandlePublicDayVoteReport;
             _securityBridge.OnEarlyVoteSkipUpdated -= HandleEarlyVoteSkipUpdated;
+            _securityBridge.OnVoiceSettingsUpdated -= HandleVoiceSettingsUpdated;
+            _securityBridge.OnHotMicCutoffStarted -= HandleHotMicCutoffStarted;
             _securityBridge.OnGameResultReceived -= HandleGameResult;
             _securityBridge.OnChatMessageReceived -= HandleChatMessageReceived;
             _securityBridge.OnQuickPingReceived -= HandleQuickPingReceived;
             _securityBridge.OnSessionDisconnected -= HandleSessionDisconnected;
+        }
+
+        if (_voiceManager is not null)
+        {
+            _voiceManager.OnPeerSpeakingChanged -= HandlePeerSpeakingChanged;
+            _voiceManager.OnLocalMicStateUpdated -= HandleLocalMicStateUpdated;
+            _voiceManager.OnVoiceConfigOrMuteChanged -= RefreshVoiceControls;
         }
 
         if (_themeManager is not null)
@@ -601,11 +657,11 @@ public partial class TableHudView : VBoxContainer
         _roleFlipDesc.AddThemeFontSizeOverride("font_size", 10);
         flipCreamSlot.AddChild(_roleFlipDesc);
 
-        // 3. 하단 컨트롤 바
+        // 3. 하단 컨트롤 바 (직업 카드 + 퀵 핑/채팅/음성 컨트롤 + 행동 버튼)
         var bottomPanel = new PanelContainer
         {
             Name = "BottomControlBar",
-            CustomMinimumSize = new Vector2(0, 96)
+            CustomMinimumSize = new Vector2(0, 108)
         };
         AddChild(bottomPanel);
 
@@ -719,7 +775,7 @@ public partial class TableHudView : VBoxContainer
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
             Alignment = BoxContainer.AlignmentMode.Center
         };
-        commCol.AddThemeConstantOverride("separation", 6);
+        commCol.AddThemeConstantOverride("separation", 4);
         bottomRow.AddChild(commCol);
 
         var pingRow = new HBoxContainer { Name = "QuickPingRow" };
@@ -771,6 +827,71 @@ public partial class TableHudView : VBoxContainer
         };
         _chatSendButton.Pressed += SubmitChat;
         chatRow.AddChild(_chatSendButton);
+
+        // 하단 콤팩트 음성 채팅 컨트롤 바 (채널 배지 · 마이크 음소거 · PTT/VAD 모드 · 실시간 레벨 바)
+        var voiceRow = new HBoxContainer { Name = "BottomVoiceStatusRow" };
+        voiceRow.AddThemeConstantOverride("separation", 8);
+        commCol.AddChild(voiceRow);
+
+        _voiceChannelBadgeStyle = new StyleBoxFlat
+        {
+            BgColor = new Color(0.08f, 0.34f, 0.36f, 0.94f),
+            BorderColor = new Color(0.24f, 0.95f, 0.80f, 0.95f)
+        };
+        _voiceChannelBadgeStyle.SetBorderWidthAll(2);
+        _voiceChannelBadgeStyle.SetCornerRadiusAll(8);
+        _voiceChannelBadgeStyle.SetContentMarginAll(2f);
+
+        _voiceChannelBadgePanel = new PanelContainer
+        {
+            Name = "VoiceChannelBadge",
+            CustomMinimumSize = new Vector2(124, 24)
+        };
+        _voiceChannelBadgePanel.AddThemeStyleboxOverride("panel", _voiceChannelBadgeStyle);
+        voiceRow.AddChild(_voiceChannelBadgePanel);
+
+        _voiceChannelBadgeLabel = new Label
+        {
+            Text = "🎙️ 전체 음성",
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        _voiceChannelBadgeLabel.AddThemeFontSizeOverride("font_size", 12);
+        _voiceChannelBadgeLabel.AddThemeColorOverride("font_color", Colors.White);
+        _voiceChannelBadgePanel.AddChild(_voiceChannelBadgeLabel);
+
+        _micMuteButton = new Button
+        {
+            Name = "MicMuteToggleButton",
+            Text = "🎙️ 마이크 ON",
+            CustomMinimumSize = new Vector2(108, 24)
+        };
+        _micMuteButton.AddThemeFontSizeOverride("font_size", 12);
+        _micMuteButton.Pressed += OnMicMuteTogglePressed;
+        voiceRow.AddChild(_micMuteButton);
+
+        _voiceModeLabel = new Label
+        {
+            Name = "VoiceInputModeLabel",
+            Text = "PTT [V]",
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        _voiceModeLabel.AddThemeFontSizeOverride("font_size", 12);
+        _voiceModeLabel.AddThemeColorOverride("font_color", new Color(0.84f, 0.94f, 1.0f, 0.92f));
+        voiceRow.AddChild(_voiceModeLabel);
+
+        _voiceLevelBar = new ProgressBar
+        {
+            Name = "VoiceInputLevelBar",
+            MinValue = 0,
+            MaxValue = 100,
+            Value = 0,
+            ShowPercentage = false,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            CustomMinimumSize = new Vector2(80, 12),
+            SizeFlagsVertical = SizeFlags.ShrinkCenter
+        };
+        voiceRow.AddChild(_voiceLevelBar);
 
         var actionCol = new VBoxContainer
         {
@@ -901,12 +1022,45 @@ public partial class TableHudView : VBoxContainer
         RefreshEarlyVoteSkipButton();
     }
 
+    private void HandleVoiceSettingsUpdated(VoiceRoomSettings settings)
+    {
+        RefreshVoiceControls();
+    }
+
+    private void HandleHotMicCutoffStarted()
+    {
+        ShowEventToast("🎙️ 전체 음성 채널로 전환됨 (1초 보호)", new Color(0.28f, 0.94f, 0.80f, 1.0f), holdSeconds: 2.2f);
+        RefreshVoiceControls();
+    }
+
+    private void HandlePeerSpeakingChanged(long peerId, bool isSpeaking, VoiceChannelKind channel)
+    {
+        if (_seatNodes.TryGetValue(peerId, out var seat))
+        {
+            seat.SetSpeakingState(isSpeaking, channel);
+        }
+    }
+
+    private void HandleLocalMicStateUpdated(float level01, bool isTransmitting)
+    {
+        if (!_isUiBuilt)
+        {
+            return;
+        }
+
+        _voiceLevelBar.Value = Mathf.Clamp(level01 * 100f, 0f, 100f);
+        _voiceLevelBar.Modulate = isTransmitting
+            ? new Color(0.32f, 1.0f, 0.76f, 1.0f)
+            : new Color(0.76f, 0.88f, 0.98f, 0.82f);
+    }
+
     private void HandleLocalRoleAssigned(ClientRoleAssignment assignment)
     {
         _localAssignment = assignment;
         RefreshRoleCard();
         RefreshSeatsInteraction();
         RefreshBottomCommunicationBar();
+        RefreshVoiceControls();
         PlayRoleAssignCardFlip(assignment.DisplayRole);
     }
 
@@ -971,6 +1125,7 @@ public partial class TableHudView : VBoxContainer
         RebuildOrUpdateSeats();
         RefreshSeatsInteraction();
         RefreshBottomCommunicationBar();
+        RefreshVoiceControls();
     }
 
     private void HandlePublicNightReport(PublicNightReport report)
@@ -1146,6 +1301,7 @@ public partial class TableHudView : VBoxContainer
         RebuildOrUpdateSeats();
         RefreshSeatsInteraction();
         RefreshBottomCommunicationBar();
+        RefreshVoiceControls();
         RefreshFeedToggleButton();
         ApplyThemeAccents(_themeManager?.CurrentTheme);
     }
@@ -1555,6 +1711,60 @@ public partial class TableHudView : VBoxContainer
         _selectedTargetInPhase = targetPeerId;
         _selectedPingTargetId = targetPeerId;
         RefreshSeatsInteraction();
+    }
+
+    private void OnMicMuteTogglePressed()
+    {
+        if (_voiceManager is null || _settings is null)
+        {
+            return;
+        }
+
+        _audioManager?.PlayUiClick();
+        _voiceManager.SetLocalMicMuted(!_settings.LocalMicMuted);
+        RefreshVoiceControls();
+    }
+
+    private void RefreshVoiceControls()
+    {
+        if (!_isUiBuilt)
+        {
+            return;
+        }
+
+        var channel = _voiceManager?.GetLocalOutgoingChannel() ?? VoiceChannelKind.Public;
+        switch (channel)
+        {
+            case VoiceChannelKind.PredatorNightWhisper:
+                _voiceChannelBadgeLabel.Text = "🔴 포식자 밀담";
+                _voiceChannelBadgeStyle.BgColor = new Color(0.48f, 0.10f, 0.14f, 0.95f);
+                _voiceChannelBadgeStyle.BorderColor = new Color(1.00f, 0.30f, 0.36f, 1.0f);
+                break;
+            case VoiceChannelKind.SpectatorOnly:
+                _voiceChannelBadgeLabel.Text = "👻 관전자 음성";
+                _voiceChannelBadgeStyle.BgColor = new Color(0.28f, 0.20f, 0.44f, 0.95f);
+                _voiceChannelBadgeStyle.BorderColor = new Color(0.76f, 0.62f, 1.00f, 1.0f);
+                break;
+            case VoiceChannelKind.Muted:
+                _voiceChannelBadgeLabel.Text = "🔇 밤 침묵";
+                _voiceChannelBadgeStyle.BgColor = new Color(0.14f, 0.18f, 0.26f, 0.92f);
+                _voiceChannelBadgeStyle.BorderColor = new Color(0.55f, 0.64f, 0.76f, 0.75f);
+                break;
+            default:
+                _voiceChannelBadgeLabel.Text = "🎙️ 전체 음성";
+                _voiceChannelBadgeStyle.BgColor = new Color(0.08f, 0.34f, 0.36f, 0.95f);
+                _voiceChannelBadgeStyle.BorderColor = new Color(0.22f, 0.95f, 0.78f, 1.0f);
+                break;
+        }
+
+        var micMuted = _settings?.LocalMicMuted ?? false;
+        _micMuteButton.Text = micMuted ? "🔇 음소거됨" : "🎙️ 마이크 ON";
+        _micMuteButton.Modulate = micMuted
+            ? new Color(1.0f, 0.54f, 0.56f, 1.0f)
+            : new Color(0.78f, 1.0f, 0.88f, 1.0f);
+
+        var usePtt = _settings?.VoiceUsePushToTalk ?? true;
+        _voiceModeLabel.Text = usePtt ? "PTT [V]" : "자유발화(VAD)";
     }
 
     private void OnEarlyVoteSkipPressed()

@@ -14,6 +14,7 @@ public sealed class UserSettingsStore
     public const string ConfigPath = "user://settings.cfg";
 
     private const string SectionAudio = "audio";
+    private const string SectionVoice = "voice";
     private const string SectionDisplay = "display";
 
     public static readonly Vector2I[] ResolutionPresets =
@@ -32,6 +33,11 @@ public sealed class UserSettingsStore
     public bool BgmMuted { get; set; }
     public bool SfxMuted { get; set; }
     public bool VoiceMuted { get; set; }
+
+    public bool VoiceUsePushToTalk { get; set; } = true;
+    public float VoiceVadThreshold { get; set; } = 0.14f;
+    public string VoiceInputDevice { get; set; } = "Default";
+    public bool LocalMicMuted { get; set; }
 
     public bool BorderlessFullscreen { get; set; }
     public int WindowWidth { get; set; } = 1280;
@@ -62,6 +68,11 @@ public sealed class UserSettingsStore
         SfxMuted = (bool)cfg.GetValue(SectionAudio, "sfx_muted", SfxMuted);
         VoiceMuted = (bool)cfg.GetValue(SectionAudio, "voice_muted", VoiceMuted);
 
+        VoiceUsePushToTalk = (bool)cfg.GetValue(SectionVoice, "use_push_to_talk", VoiceUsePushToTalk);
+        VoiceVadThreshold = Mathf.Clamp((float)cfg.GetValue(SectionVoice, "vad_threshold", VoiceVadThreshold), 0.02f, 0.65f);
+        VoiceInputDevice = (string)cfg.GetValue(SectionVoice, "input_device", VoiceInputDevice);
+        LocalMicMuted = (bool)cfg.GetValue(SectionVoice, "local_mic_muted", LocalMicMuted);
+
         BorderlessFullscreen = (bool)cfg.GetValue(SectionDisplay, "borderless_fullscreen", BorderlessFullscreen);
         var loadedW = (int)cfg.GetValue(SectionDisplay, "window_width", WindowWidth);
         var loadedH = (int)cfg.GetValue(SectionDisplay, "window_height", WindowHeight);
@@ -90,6 +101,11 @@ public sealed class UserSettingsStore
         cfg.SetValue(SectionAudio, "bgm_muted", BgmMuted);
         cfg.SetValue(SectionAudio, "sfx_muted", SfxMuted);
         cfg.SetValue(SectionAudio, "voice_muted", VoiceMuted);
+
+        cfg.SetValue(SectionVoice, "use_push_to_talk", VoiceUsePushToTalk);
+        cfg.SetValue(SectionVoice, "vad_threshold", Mathf.Clamp(VoiceVadThreshold, 0.02f, 0.65f));
+        cfg.SetValue(SectionVoice, "input_device", string.IsNullOrWhiteSpace(VoiceInputDevice) ? "Default" : VoiceInputDevice);
+        cfg.SetValue(SectionVoice, "local_mic_muted", LocalMicMuted);
 
         cfg.SetValue(SectionDisplay, "borderless_fullscreen", BorderlessFullscreen);
         cfg.SetValue(SectionDisplay, "window_width", WindowWidth);

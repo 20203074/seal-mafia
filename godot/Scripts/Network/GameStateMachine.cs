@@ -63,6 +63,7 @@ public partial class GameStateMachine : Node
     private (float RoleAssign, float Night, float DayDiscussion, float DayVote, float Result)? _autoPlayDurationOverride;
 
     public MatchTimerConfig CurrentTimerConfig { get; private set; } = MatchTimerConfig.Standard;
+    public VoiceRoomSettings CurrentVoiceSettings { get; private set; } = VoiceRoomSettings.Default;
     public GamePhase CurrentPhase { get; private set; } = GamePhase.Lobby;
     public int CurrentRound { get; private set; }
     public float RemainingPhaseSeconds { get; private set; }
@@ -86,6 +87,7 @@ public partial class GameStateMachine : Node
             SecurityBridge.OnPhaseChanged += HandleBridgePhaseChanged;
             SecurityBridge.OnTimerUpdated += HandleBridgeTimerUpdated;
             SecurityBridge.OnTimerConfigUpdated += HandleBridgeTimerConfigUpdated;
+            SecurityBridge.OnVoiceSettingsUpdated += HandleBridgeVoiceSettingsUpdated;
             SecurityBridge.OnHostNightActionReceived += HandleHostNightActionReceived;
             SecurityBridge.OnHostDayVoteReceived += HandleHostDayVoteReceived;
             SecurityBridge.OnHostEarlyVoteSkipUpdated += HandleHostEarlyVoteSkipUpdated;
@@ -111,6 +113,7 @@ public partial class GameStateMachine : Node
             SecurityBridge.OnPhaseChanged -= HandleBridgePhaseChanged;
             SecurityBridge.OnTimerUpdated -= HandleBridgeTimerUpdated;
             SecurityBridge.OnTimerConfigUpdated -= HandleBridgeTimerConfigUpdated;
+            SecurityBridge.OnVoiceSettingsUpdated -= HandleBridgeVoiceSettingsUpdated;
             SecurityBridge.OnHostNightActionReceived -= HandleHostNightActionReceived;
             SecurityBridge.OnHostDayVoteReceived -= HandleHostDayVoteReceived;
             SecurityBridge.OnHostEarlyVoteSkipUpdated -= HandleHostEarlyVoteSkipUpdated;
@@ -241,6 +244,20 @@ public partial class GameStateMachine : Node
         CurrentTimerConfig = clamped;
         SyncExportDurationsFromConfig(clamped);
         SecurityBridge.HostBroadcastTimerConfig(clamped);
+    }
+
+    /// <summary>
+    /// Host가 로비에서 '야간 포식자 음성 밀담' 허용 여부(기본 ON)를 전환하고 전체 클라이언트에 동기화한다.
+    /// </summary>
+    public void HostSetAllowNightPredatorVoice(bool allow)
+    {
+        if (!IsHostAuthority || SecurityBridge is null || CurrentPhase != GamePhase.Lobby)
+        {
+            return;
+        }
+
+        CurrentVoiceSettings = new VoiceRoomSettings(allow);
+        SecurityBridge.HostBroadcastVoiceSettings(CurrentVoiceSettings);
     }
 
     /// <summary>
@@ -529,6 +546,7 @@ public partial class GameStateMachine : Node
             SecurityBridge.HostBroadcastPlayers();
             SecurityBridge.HostBroadcastRoleSetup(GetEffectiveRoleSetup());
             SecurityBridge.HostBroadcastTimerConfig(CurrentTimerConfig);
+            SecurityBridge.HostBroadcastVoiceSettings(CurrentVoiceSettings);
         }
 
         if (ThemeManager?.CurrentTheme is not null &&
@@ -634,6 +652,11 @@ public partial class GameStateMachine : Node
     {
         CurrentTimerConfig = config;
         SyncExportDurationsFromConfig(config);
+    }
+
+    private void HandleBridgeVoiceSettingsUpdated(VoiceRoomSettings settings)
+    {
+        CurrentVoiceSettings = settings;
     }
 
     private void TryAutoAdvanceCurrentPhase()

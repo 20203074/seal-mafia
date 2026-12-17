@@ -25,15 +25,20 @@ public partial class TableSeatNode : Control
 
     public long PeerId { get; private set; }
     public bool IsAliveState { get; private set; } = true;
+    public bool IsSpeakingVisualActive { get; private set; }
+    public VoiceChannelKind ActiveSpeakingChannel { get; private set; } = VoiceChannelKind.Muted;
 
     public event Action<long>? OnSeatClicked;
 
     private Panel _localPedestalRing = null!;
+    private Panel _speakingRing = null!;
     private Panel _glowRing = null!;
     private Control _avatarPivot = null!;
     private TextureRect _avatarRect = null!;
     private Panel _deadOverlay = null!;
     private PanelContainer _localMeBadge = null!;
+    private PanelContainer _speakingMicBadge = null!;
+    private Label _speakingMicLabel = null!;
     private PanelContainer _nameplatePanel = null!;
     private Label _nameLabel = null!;
     private PanelContainer _voteBadgePanel = null!;
@@ -49,12 +54,15 @@ public partial class TableSeatNode : Control
     private Button _hitButton = null!;
 
     private StyleBoxFlat _localPedestalStyle = null!;
+    private StyleBoxFlat _speakingRingStyle = null!;
+    private StyleBoxFlat _speakingBadgeStyle = null!;
     private StyleBoxFlat _glowRingStyle = null!;
     private StyleBoxFlat _nameplateStyle = null!;
     private StyleBoxFlat _revealFallbackStyle = null!;
 
     private Tween? _idleTween;
     private Tween? _localPulseTween;
+    private Tween? _speakingPulseTween;
     private Tween? _glowTween;
     private Tween? _revealTween;
 
@@ -96,6 +104,7 @@ public partial class TableSeatNode : Control
     {
         _idleTween?.Kill();
         _localPulseTween?.Kill();
+        _speakingPulseTween?.Kill();
         _glowTween?.Kill();
         _revealTween?.Kill();
     }
@@ -133,6 +142,29 @@ public partial class TableSeatNode : Control
         };
         _localPedestalRing.AddThemeStyleboxOverride("panel", _localPedestalStyle);
         AddChild(_localPedestalRing);
+
+        // 0-B. 음성 발화 채널별 펄스 링 (아바타 뒤쪽 ZIndex=0 헤일로 배치로 물범 얼굴 색감 보존)
+        _speakingRingStyle = new StyleBoxFlat
+        {
+            BgColor = new Color(0.18f, 0.96f, 0.78f, 0.24f),
+            BorderColor = new Color(0.18f, 0.96f, 0.78f, 1.0f),
+            ShadowColor = new Color(0.18f, 0.96f, 0.78f, 0.78f),
+            ShadowSize = 16
+        };
+        _speakingRingStyle.SetBorderWidthAll(5);
+        _speakingRingStyle.SetCornerRadiusAll(62);
+
+        _speakingRing = new Panel
+        {
+            Name = "SpeakingPulseRing",
+            Position = new Vector2(14, 0),
+            Size = new Vector2(124, 118),
+            PivotOffset = new Vector2(62, 59),
+            Visible = false,
+            MouseFilter = MouseFilterEnum.Ignore
+        };
+        _speakingRing.AddThemeStyleboxOverride("panel", _speakingRingStyle);
+        AddChild(_speakingRing);
 
         // 1. 대상 선택 발광 링
         _glowRingStyle = new StyleBoxFlat
@@ -248,6 +280,42 @@ public partial class TableSeatNode : Control
         meBadgeLabel.AddThemeConstantOverride("shadow_offset_y", 0);
         ThemeApplier.ApplyDisplayFontIfAvailable(meBadgeLabel);
         _localMeBadge.AddChild(meBadgeLabel);
+
+        // 3-C. 발화 중 미니 마이크 아이콘 배지 (우하단 — 좌상단 '★ 나' 및 우상단 투표 배지와 비충돌)
+        _speakingBadgeStyle = new StyleBoxFlat
+        {
+            BgColor = new Color(0.10f, 0.76f, 0.62f, 0.98f),
+            BorderColor = Colors.White,
+            ShadowColor = new Color(0f, 0f, 0f, 0.50f),
+            ShadowSize = 5
+        };
+        _speakingBadgeStyle.SetBorderWidthAll(2);
+        _speakingBadgeStyle.SetCornerRadiusAll(12);
+        _speakingBadgeStyle.SetContentMarginAll(2f);
+
+        _speakingMicBadge = new PanelContainer
+        {
+            Name = "SpeakingMicBadge",
+            Position = new Vector2(106, 80),
+            CustomMinimumSize = new Vector2(32, 26),
+            Visible = false,
+            ZIndex = 20,
+            MouseFilter = MouseFilterEnum.Ignore
+        };
+        _speakingMicBadge.AddThemeStyleboxOverride("panel", _speakingBadgeStyle);
+        AddChild(_speakingMicBadge);
+
+        _speakingMicLabel = new Label
+        {
+            Text = "🎙",
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            MouseFilter = MouseFilterEnum.Ignore
+        };
+        _speakingMicLabel.AddThemeFontSizeOverride("font_size", 13);
+        _speakingMicLabel.AddThemeColorOverride("font_color", Colors.White);
+        _speakingMicLabel.AddThemeConstantOverride("outline_size", 0);
+        _speakingMicBadge.AddChild(_speakingMicLabel);
 
         // 4. 닉네임 명찰 (항상 카드 아래에서 선명하게 유지)
         _nameplateStyle = new StyleBoxFlat
@@ -685,10 +753,57 @@ public partial class TableSeatNode : Control
         }
     }
 
+    public void SetSpeakingState(bool isSpeaking, VoiceChannelKind channel)
+    {
+        EnsureBuilt();
+
+        var active = isSpeaking && channel != VoiceChannelKind.Muted;
+        IsSpeakingVisualActive = active;
+        ActiveSpeakingChannel = active ? channel : VoiceChannelKind.Muted;
+
+        _speakingRing.Visible = active;
+        _speakingMicBadge.Visible = active;
+
+        if (!active)
+        {
+            _speakingPulseTween?.Kill();
+            _speakingRing.Scale = Vector2.One;
+            _speakingRing.Modulate = Colors.White;
+            return;
+        }
+
+        var ringColor = channel switch
+        {
+            VoiceChannelKind.PredatorNightWhisper => new Color(1.00f, 0.24f, 0.30f, 1.0f),
+            VoiceChannelKind.SpectatorOnly => new Color(0.76f, 0.62f, 1.00f, 1.0f),
+            _ => new Color(0.18f, 0.96f, 0.78f, 1.0f)
+        };
+
+        _speakingRingStyle.BorderColor = ringColor;
+        _speakingRingStyle.BgColor = ringColor with { A = 0.22f };
+        _speakingRingStyle.ShadowColor = ringColor with { A = 0.68f };
+        _speakingBadgeStyle.BgColor = ringColor.Darkened(0.18f) with { A = 0.98f };
+
+        if ((_speakingPulseTween is null || !_speakingPulseTween.IsRunning()) && IsInsideTree())
+        {
+            _speakingPulseTween?.Kill();
+            _speakingRing.Scale = Vector2.One;
+            _speakingPulseTween = CreateTween().SetLoops();
+            _speakingPulseTween.SetTrans(Tween.TransitionType.Sine).SetEase(Tween.EaseType.InOut);
+            _speakingPulseTween.TweenProperty(_speakingRing, "scale", new Vector2(1.06f, 1.06f), 0.26f);
+            _speakingPulseTween.Parallel().TweenProperty(_speakingRing, "modulate:a", 1.0f, 0.26f);
+            _speakingPulseTween.TweenProperty(_speakingRing, "scale", Vector2.One, 0.26f);
+            _speakingPulseTween.Parallel().TweenProperty(_speakingRing, "modulate:a", 0.72f, 0.26f);
+        }
+    }
+
+    public void ClearSpeakingVisual() => SetSpeakingState(false, VoiceChannelKind.Muted);
+
     public void ResetAllVisualEffects()
     {
         EnsureBuilt();
         ClearRevealAndVotes();
+        ClearSpeakingVisual();
         SetInteractionState(canClick: false, isSelected: false, isPingSelected: false);
     }
 

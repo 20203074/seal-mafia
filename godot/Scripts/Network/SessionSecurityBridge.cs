@@ -22,12 +22,14 @@ public partial class SessionSecurityBridge : Node
     public const long HostPeerId = 1;
     private const long NoTargetSentinel = -1L;
     private const int NoEnumSentinel = -1;
+    private const int MaxVoicePayloadBytes = 2200;
 
     // Host(Peer ID 1) 전용 비공개 메모리 — 게임 진행 중 절대 브로드캐스트하지 않는다.
     private readonly Dictionary<long, PlayerRoleState> _hostRoleStates = new();
     private readonly Dictionary<long, NightAction> _hostPendingNightActions = new();
     private readonly Dictionary<long, DayVote> _hostPendingDayVotes = new();
     private readonly HashSet<long> _hostEarlyVoteSkipPeers = new();
+    private double _nightToDayTransitionSeconds = -1000.0;
 
     // 모든 피어에 동기화되는 공개 플레이어 정보 (TrueRole/DisplayRole 미포함)
     private readonly Dictionary<long, LobbyPlayerInfo> _publicPlayers = new();
@@ -58,6 +60,18 @@ public partial class SessionSecurityBridge : Node
 
     /// <summary>가장 최근 동기화된 경기 페이즈 시간 설정(공개 방 설정, 기본값: 표준 5분/2분).</summary>
     public MatchTimerConfig CurrentTimerConfig { get; private set; } = MatchTimerConfig.Standard;
+
+    /// <summary>가장 최근 동기화된 방 음성 규칙 설정(기본값: 야간 포식자 음성 밀담 ON).</summary>
+    public VoiceRoomSettings CurrentVoiceSettings { get; private set; } = VoiceRoomSettings.Default;
+
+    /// <summary>밤→낮 전환 직후 경과 시간(초). 1.0초 미만이면 Hot-Mic 보호 구간이다.</summary>
+    public double SecondsSinceNightToDayTransition =>
+        (Time.GetTicksMsec() / 1000.0) - _nightToDayTransitionSeconds;
+
+    /// <summary>현재 밤→낮 전환 직후 1초 오발 방지(Hot-Mic Cutoff) 구간인지 여부.</summary>
+    public bool IsInHotMicCutoff =>
+        CurrentPhaseSnapshot.Phase is GamePhase.DayDiscussion or GamePhase.DayVote &&
+        VoiceRoutingPolicy.IsInHotMicCutoffWindow(SecondsSinceNightToDayTransition);
 
     /// <summary>가장 최근 동기화된 낮 토론 조기 투표 동의 현황.</summary>
     public EarlyVoteSkipSnapshot CurrentEarlyVoteSkip { get; private set; } = EarlyVoteSkipSnapshot.Empty();
@@ -97,6 +111,9 @@ public partial class SessionSecurityBridge : Node
     public event Action<IReadOnlyList<LobbyPlayerInfo>>? OnPlayersUpdated;
     public event Action<CustomRoleSetup>? OnRoleSetupUpdated;
     public event Action<MatchTimerConfig>? OnTimerConfigUpdated;
+    public event Action<VoiceRoomSettings>? OnVoiceSettingsUpdated;
+    public event Action<VoiceFramePacket>? OnVoiceFrameReceived;
+    public event Action? OnHotMicCutoffStarted;
     public event Action<EarlyVoteSkipSnapshot>? OnEarlyVoteSkipUpdated;
     public event Action<string>? OnThemeSyncReceived;
     public event Action<ChatMessagePacket>? OnChatMessageReceived;
@@ -157,6 +174,7 @@ public partial class SessionSecurityBridge : Node
         HostBroadcastPlayers();
         HostBroadcastRoleSetup(CustomRoleSetup.FromPreset(RolePresetTable.MinPlayers));
         HostBroadcastTimerConfig(CurrentTimerConfig);
+        HostBroadcastVoiceSettings(CurrentVoiceSettings);
         HostBroadcastPhase(GamePhase.Lobby, 0, 0f);
         OnSessionStarted?.Invoke(HostPeerId, true);
         return Error.Ok;
@@ -216,8 +234,10 @@ public partial class SessionSecurityBridge : Node
         LastGameResult = null;
         CurrentRoleSetup = CustomRoleSetup.FromPreset(RolePresetTable.MinPlayers);
         CurrentTimerConfig = MatchTimerConfig.Standard;
+        CurrentVoiceSettings = VoiceRoomSettings.Default;
         CurrentEarlyVoteSkip = EarlyVoteSkipSnapshot.Empty();
         CurrentPhaseSnapshot = new PhaseSnapshot(GamePhase.Lobby, 0, 0f);
+        _nightToDayTransitionSeconds = -1000.0;
     }
 
     private void HandleConnectedToServer()
@@ -266,6 +286,7 @@ public partial class SessionSecurityBridge : Node
         _hostPendingNightActions.Clear();
         _hostPendingDayVotes.Clear();
         _hostEarlyVoteSkipPeers.Clear();
+        _nightToDayTransitionSeconds = -1000.0;
 
         foreach (var peerId in _publicPlayers.Keys.ToArray())
         {
@@ -382,6 +403,17 @@ public partial class SessionSecurityBridge : Node
             safe.ResultSeconds);
     }
 
+    public void HostBroadcastVoiceSettings(VoiceRoomSettings settings)
+    {
+        if (!IsHostAuthority)
+        {
+            return;
+        }
+
+        ArgumentNullException.ThrowIfNull(settings);
+        Rpc(MethodName.ClientReceiveVoiceSettings, settings.AllowNightPredatorVoice);
+    }
+
     public void HostClearEarlyVoteSkips()
     {
         if (!IsHostAuthority)
@@ -439,6 +471,7 @@ public partial class SessionSecurityBridge : Node
         _hostPendingNightActions.Clear();
         _hostPendingDayVotes.Clear();
         _hostEarlyVoteSkipPeers.Clear();
+        _nightToDayTransitionSeconds = -1000.0;
 
         foreach (var state in assignedRoles)
         {
@@ -814,6 +847,29 @@ public partial class SessionSecurityBridge : Node
         RpcId(HostPeerId, MethodName.ServerReceiveEarlyVoteSkip, agree);
     }
 
+    /// <summary>
+    /// 클라이언트가 IMA-ADPCM으로 압축한 음성 프레임(20~40ms)을 Host(Peer ID 1)로 Unreliable 전송한다.
+    /// Host는 발신자의 TrueRole·생존 여부·페이즈·Hot-Mic 1초 차단을 VoiceRoutingPolicy로 검증한 뒤
+    /// 수신이 허용된 피어에게만 1:1 RpcId로 릴레이한다.
+    /// </summary>
+    public void RequestSendVoiceFrame(uint sequenceNumber, byte[] adpcmPayload)
+    {
+        if (!HasActiveMultiplayerPeer ||
+            adpcmPayload is null ||
+            adpcmPayload.Length < ImaAdpcmCodec.HeaderBytes ||
+            adpcmPayload.Length > MaxVoicePayloadBytes)
+        {
+            return;
+        }
+
+        if (IsInHotMicCutoff)
+        {
+            return;
+        }
+
+        RpcId(HostPeerId, MethodName.ServerReceiveVoiceFrame, (long)sequenceNumber, adpcmPayload);
+    }
+
     #endregion
 
     #region Server RPC Receivers (Host Authority Only)
@@ -1040,6 +1096,44 @@ public partial class SessionSecurityBridge : Node
         OnHostEarlyVoteSkipUpdated?.Invoke(actionResult.Snapshot);
     }
 
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.Unreliable)]
+    private void ServerReceiveVoiceFrame(long sequenceNumber, byte[] adpcmPayload)
+    {
+        if (!IsHostAuthority ||
+            adpcmPayload is null ||
+            adpcmPayload.Length < ImaAdpcmCodec.HeaderBytes ||
+            adpcmPayload.Length > MaxVoicePayloadBytes)
+        {
+            return;
+        }
+
+        var senderPeerId = GetReliableSenderPeerId();
+        var plan = VoiceRoutingPolicy.ResolveRelay(
+            CurrentPhaseSnapshot.Phase.ToCommunicationPhase(),
+            senderPeerId,
+            _publicPlayers.Keys,
+            _hostRoleStates,
+            CurrentVoiceSettings.AllowNightPredatorVoice,
+            SecondsSinceNightToDayTransition);
+
+        if (!plan.CanSend || plan.Channel == VoiceChannelKind.Muted || plan.RecipientPlayerIds.Count == 0)
+        {
+            return;
+        }
+
+        // 보안 최우선 릴레이: VoiceRoutingPolicy가 승인한 수신 피어에게만 1:1 RpcId 전송
+        foreach (var recipientPeerId in plan.RecipientPlayerIds)
+        {
+            RpcId(
+                recipientPeerId,
+                MethodName.ClientReceiveVoiceFrame,
+                senderPeerId,
+                (int)plan.Channel,
+                sequenceNumber,
+                adpcmPayload);
+        }
+    }
+
     #endregion
 
     #region Client RPC Receivers (Authority -> Targeted or Broadcast)
@@ -1052,6 +1146,7 @@ public partial class SessionSecurityBridge : Node
         LastPublicNightReport = null;
         LastPublicDayVoteReport = null;
         LastGameResult = null;
+        _nightToDayTransitionSeconds = -1000.0;
         CurrentEarlyVoteSkip = EarlyVoteSkipSnapshot.Empty();
         OnEarlyVoteSkipUpdated?.Invoke(CurrentEarlyVoteSkip);
         OnMatchReset?.Invoke();
@@ -1151,9 +1246,29 @@ public partial class SessionSecurityBridge : Node
     [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
     private void ClientReceivePhaseState(int phaseRaw, int roundNumber, float remainingSeconds)
     {
-        var snapshot = new PhaseSnapshot((GamePhase)phaseRaw, roundNumber, remainingSeconds);
+        var previousPhase = CurrentPhaseSnapshot.Phase;
+        var nextPhase = (GamePhase)phaseRaw;
+        var triggerHotMicCutoff = VoiceRoutingPolicy.ShouldTriggerHotMicCutoff(
+            previousPhase.ToCommunicationPhase(),
+            nextPhase.ToCommunicationPhase());
+
+        if (triggerHotMicCutoff)
+        {
+            _nightToDayTransitionSeconds = Time.GetTicksMsec() / 1000.0;
+        }
+        else if (nextPhase is GamePhase.Lobby or GamePhase.RoleAssign or GamePhase.Night or GamePhase.Result)
+        {
+            _nightToDayTransitionSeconds = -1000.0;
+        }
+
+        var snapshot = new PhaseSnapshot(nextPhase, roundNumber, remainingSeconds);
         CurrentPhaseSnapshot = snapshot;
         OnPhaseChanged?.Invoke(snapshot);
+
+        if (triggerHotMicCutoff)
+        {
+            OnHotMicCutoffStarted?.Invoke();
+        }
     }
 
     [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.UnreliableOrdered)]
@@ -1259,6 +1374,32 @@ public partial class SessionSecurityBridge : Node
             ThresholdReached: thresholdReached,
             AgreedPlayerIds: agreedPlayerIds ?? Array.Empty<long>());
         OnEarlyVoteSkipUpdated?.Invoke(CurrentEarlyVoteSkip);
+    }
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+    private void ClientReceiveVoiceSettings(bool allowNightPredatorVoice)
+    {
+        CurrentVoiceSettings = new VoiceRoomSettings(allowNightPredatorVoice);
+        OnVoiceSettingsUpdated?.Invoke(CurrentVoiceSettings);
+    }
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.Unreliable)]
+    private void ClientReceiveVoiceFrame(long senderPeerId, int channelRaw, long sequenceNumber, byte[] adpcmPayload)
+    {
+        if (senderPeerId == GetLocalPeerId() ||
+            adpcmPayload is null ||
+            adpcmPayload.Length < ImaAdpcmCodec.HeaderBytes ||
+            adpcmPayload.Length > MaxVoicePayloadBytes)
+        {
+            return;
+        }
+
+        var packet = new VoiceFramePacket(
+            SenderPeerId: senderPeerId,
+            Channel: (VoiceChannelKind)channelRaw,
+            SequenceNumber: (uint)Math.Max(0L, sequenceNumber),
+            AdpcmPayload: adpcmPayload);
+        OnVoiceFrameReceived?.Invoke(packet);
     }
 
     [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
