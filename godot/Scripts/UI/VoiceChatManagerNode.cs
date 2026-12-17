@@ -18,6 +18,11 @@ public partial class VoiceChatManagerNode : Node
 {
     public const string CaptureBusName = "VoiceCapture";
     public const int PacketSampleCount = 320; // 20ms @ 16kHz
+    private const float GeneratorBufferSeconds = 0.24f; // 3840 frames @ 16kHz
+    private const int DefaultGeneratorCapacityFrames = (int)(ImaAdpcmCodec.TargetSampleRateHz * GeneratorBufferSeconds);
+    private const int MaxJitterBufferQueuedFrames = 2240; // ~140ms 지연 상한 (초과 시 오래된 버퍼 정리)
+    private const int JitterPreRollFrames = PacketSampleCount; // 20ms 초기 지터 쿠션
+    private const int FadeInSamples = 16; // 1ms 팝 방지 페이드인
     private const double SpeakingHoldSeconds = 0.42;
     private const double VadHangoverSeconds = 0.28;
 
@@ -26,6 +31,8 @@ public partial class VoiceChatManagerNode : Node
         public long PeerId { get; init; }
         public AudioStreamPlayer? Player { get; set; }
         public AudioStreamGeneratorPlayback? Playback { get; set; }
+        public int CapacityFrames { get; set; } = DefaultGeneratorCapacityFrames;
+        public bool NeedsFadeIn { get; set; } = true;
         public float VolumeScale { get; set; } = 1.0f;
         public bool IsMuted { get; set; }
         public bool IsSpeaking { get; set; }
@@ -44,11 +51,19 @@ public partial class VoiceChatManagerNode : Node
     private AudioEffectCapture? _captureEffect;
     private readonly List<short> _capturePcmQueue = new(1024);
     private float _resampleCarryPos;
+    private float _prevCaptureMono;
+    private float _smoothedGateGain;
     private uint _outgoingSequence;
     private double _lastVadAboveThresholdTimeSec = -100.0;
     private double _localSpeakingUntilSec = -100.0;
     private bool _localWasSpeaking;
     private VoiceChannelKind _localSpeakingChannel = VoiceChannelKind.Muted;
+
+    // 1인 코덱 루프백 테스트 전용 재생기 (Voice 버스 경유, 네트워크 미송신)
+    private AudioStreamPlayer? _loopbackPlayer;
+    private AudioStreamGeneratorPlayback? _loopbackPlayback;
+    private int _loopbackCapacityFrames = DefaultGeneratorCapacityFrames;
+    private bool _loopbackNeedsFadeIn = true;
 
     // 피어별 재생 & 발화 상태
     private readonly Dictionary<long, PeerPlaybackState> _peers = new();
@@ -58,14 +73,17 @@ public partial class VoiceChatManagerNode : Node
     private readonly Dictionary<long, VoiceChannelKind> _lastReceivedChannelBySender = new();
 
     public bool IsMicrophoneAvailable { get; private set; }
+    public bool IsLoopbackTestEnabled { get; private set; }
     public float LocalInputLevel01 { get; private set; }
     public bool IsLocalTransmitting { get; private set; }
     public int TotalReceivedVoiceFrames { get; private set; }
     public int TotalSentVoiceFrames { get; private set; }
     public int TotalDecodedSamples { get; private set; }
+    public int TotalLoopbackFrames { get; private set; }
 
     public event Action<long, bool, VoiceChannelKind>? OnPeerSpeakingChanged;
     public event Action<float, bool>? OnLocalMicStateUpdated;
+    public event Action<bool>? OnLoopbackStateChanged;
     public event Action? OnVoiceConfigOrMuteChanged;
 
     public void Initialize(
@@ -92,8 +110,17 @@ public partial class VoiceChatManagerNode : Node
 
     public override void _ExitTree()
     {
+        SetLoopbackTestEnabled(false);
         Unsubscribe();
         StopAllPeerPlayback();
+        if (_loopbackPlayer is not null)
+        {
+            _loopbackPlayer.Stop();
+            _loopbackPlayer.QueueFree();
+            _loopbackPlayer = null;
+            _loopbackPlayback = null;
+        }
+
         if (_micPlayer is not null && _micPlayer.Playing)
         {
             _micPlayer.Stop();
@@ -129,9 +156,10 @@ public partial class VoiceChatManagerNode : Node
 
     public void SelectInputDevice(string deviceName)
     {
+        var safeName = string.IsNullOrWhiteSpace(deviceName) ? "Default" : deviceName;
         if (_settings is not null)
         {
-            _settings.VoiceInputDevice = string.IsNullOrWhiteSpace(deviceName) ? "Default" : deviceName;
+            _settings.VoiceInputDevice = safeName;
             _settings.Save();
         }
 
@@ -143,16 +171,65 @@ public partial class VoiceChatManagerNode : Node
 
         try
         {
-            if (!string.IsNullOrWhiteSpace(deviceName))
+            AudioServer.InputDevice = safeName;
+            EnsureCaptureBus();
+            ResetCaptureResamplerState();
+
+            if (_micPlayer is null || _captureEffect is null)
             {
-                AudioServer.InputDevice = deviceName;
+                SetupLocalMicrophoneCaptureSafely();
+            }
+            else
+            {
+                _captureEffect.ClearBuffer();
+                _micPlayer.Stop();
+                _micPlayer.Play();
+                IsMicrophoneAvailable = true;
             }
         }
         catch (Exception ex)
         {
-            GD.PushWarning($"[VoiceChat] InputDevice switch skipped ({deviceName}): {ex.Message}");
+            GD.PushWarning($"[VoiceChat] InputDevice switch skipped ({safeName}): {ex.Message}");
         }
 
+        OnVoiceConfigOrMuteChanged?.Invoke();
+    }
+
+    /// <summary>
+    /// 설정 모달용 '내 목소리 테스트(코덱 루프백)'를 켜거나 끈다.
+    /// ON 시 실제 송신과 동일한 16kHz 다운샘플링 → 소프트 노이즈 게이트 → IMA-ADPCM 인코딩/디코딩 → Voice 버스 경로로
+    /// 본인에게만 재생하며, 네트워크 릴레이 송신과는 완전히 분리된다.
+    /// </summary>
+    public void SetLoopbackTestEnabled(bool enabled)
+    {
+        var effective = enabled && !_isAutoPlayMode && IsMicrophoneAvailable;
+        if (IsLoopbackTestEnabled == effective)
+        {
+            if (!effective)
+            {
+                StopLoopbackPlayback();
+            }
+
+            return;
+        }
+
+        IsLoopbackTestEnabled = effective;
+        ResetCaptureResamplerState();
+
+        if (effective)
+        {
+            EnsureCaptureBus();
+            EnsureLoopbackPlayback();
+            _loopbackPlayback?.ClearBuffer();
+            _loopbackNeedsFadeIn = true;
+            ClearLocalSpeaking(GetNowSeconds());
+        }
+        else
+        {
+            StopLoopbackPlayback();
+        }
+
+        OnLoopbackStateChanged?.Invoke(IsLoopbackTestEnabled);
         OnVoiceConfigOrMuteChanged?.Invoke();
     }
 
@@ -444,22 +521,25 @@ public partial class VoiceChatManagerNode : Node
         LocalInputLevel01 = Mathf.Lerp(LocalInputLevel01, scaledLevel, 0.45f);
 
         var micMuted = _settings?.LocalMicMuted ?? false;
+        var loopbackActive = IsLoopbackTestEnabled && !micMuted;
+
         var outgoingChannel = GetLocalOutgoingChannel();
         var hotMicBlocked = _securityBridge!.IsInHotMicCutoff;
         var canTransmitByRule =
+            !loopbackActive &&
             _securityBridge.HasActiveMultiplayerPeer &&
             !micMuted &&
             !hotMicBlocked &&
             outgoingChannel != VoiceChannelKind.Muted;
 
-        var wantsTransmit = false;
+        var wantsNetworkTransmit = false;
         if (canTransmitByRule)
         {
             var usePtt = _settings?.VoiceUsePushToTalk ?? true;
             if (usePtt)
             {
                 var typingInTextField = GetViewport()?.GuiGetFocusOwner() is LineEdit or TextEdit;
-                wantsTransmit = !typingInTextField && Input.IsKeyPressed(Key.V);
+                wantsNetworkTransmit = !typingInTextField && Input.IsKeyPressed(Key.V);
             }
             else
             {
@@ -469,37 +549,26 @@ public partial class VoiceChatManagerNode : Node
                     _lastVadAboveThresholdTimeSec = now;
                 }
 
-                wantsTransmit = (now - _lastVadAboveThresholdTimeSec) <= VadHangoverSeconds;
+                wantsNetworkTransmit = (now - _lastVadAboveThresholdTimeSec) <= VadHangoverSeconds;
             }
         }
 
-        IsLocalTransmitting = wantsTransmit;
-        if (!wantsTransmit)
+        IsLocalTransmitting = wantsNetworkTransmit;
+        if (!wantsNetworkTransmit && !loopbackActive)
         {
-            _capturePcmQueue.Clear();
+            ResetCaptureResamplerState();
             OnLocalMicStateUpdated?.Invoke(LocalInputLevel01, false);
             return;
         }
 
-        // 소프트 노이즈 게이트 + 16kHz 모노 다운샘플링
+        // 16kHz 모노 안티앨리어싱 다운샘플링 + 부드러운 소프트 노이즈 게이트 (경계 샘플 보존으로 위상 드롭/클릭 방지)
         var inputRate = MathF.Max(8000f, AudioServer.GetMixRate());
         var ratio = inputRate / ImaAdpcmCodec.TargetSampleRateHz;
-        var gateGain = LocalInputLevel01 < 0.025f ? 0.0f : 1.0f;
+        var targetGate = Mathf.SmoothStep(0.012f, 0.045f, LocalInputLevel01);
+        _smoothedGateGain = Mathf.Lerp(_smoothedGateGain, targetGate, 0.35f);
+        var gateGain = _smoothedGateGain;
 
-        var pos = _resampleCarryPos;
-        while (pos < stereo.Length - 1)
-        {
-            var idx0 = (int)pos;
-            var frac = pos - idx0;
-            var m0 = (stereo[idx0].X + stereo[idx0].Y) * 0.5f;
-            var m1 = (stereo[idx0 + 1].X + stereo[idx0 + 1].Y) * 0.5f;
-            var sample = (m0 + (m1 - m0) * frac) * gateGain;
-            var pcm16 = (short)Math.Clamp((int)MathF.Round(sample * 32767f), short.MinValue, short.MaxValue);
-            _capturePcmQueue.Add(pcm16);
-            pos += ratio;
-        }
-
-        _resampleCarryPos = MathF.Max(0f, pos - stereo.Length);
+        DownsampleStereoChunkTo16kMono(stereo, ratio, gateGain);
 
         while (_capturePcmQueue.Count >= PacketSampleCount)
         {
@@ -508,13 +577,143 @@ public partial class VoiceChatManagerNode : Node
             _capturePcmQueue.RemoveRange(0, PacketSampleCount);
 
             var encoded = ImaAdpcmCodec.Encode(frame);
-            _outgoingSequence++;
-            TotalSentVoiceFrames++;
-            _securityBridge.RequestSendVoiceFrame(_outgoingSequence, encoded);
-            MarkLocalSpeaking(now, outgoingChannel);
+            if (loopbackActive)
+            {
+                // 설정 모달 '내 목소리 테스트': 네트워크 송신 없이 코덱 인코딩→디코딩→Voice 버스 로컬 재생만 수행
+                if (ImaAdpcmCodec.TryDecode(encoded, out var decoded) && decoded.Length > 0)
+                {
+                    EnsureLoopbackPlayback();
+                    if (_loopbackPlayback is not null)
+                    {
+                        PushDecodedPcmToPlayback(
+                            _loopbackPlayback,
+                            ref _loopbackCapacityFrames,
+                            ref _loopbackNeedsFadeIn,
+                            decoded,
+                            volumeScale: 1.0f);
+                        TotalLoopbackFrames++;
+                    }
+                }
+            }
+            else
+            {
+                _outgoingSequence++;
+                TotalSentVoiceFrames++;
+                _securityBridge.RequestSendVoiceFrame(_outgoingSequence, encoded);
+                MarkLocalSpeaking(now, outgoingChannel);
+            }
         }
 
-        OnLocalMicStateUpdated?.Invoke(LocalInputLevel01, true);
+        OnLocalMicStateUpdated?.Invoke(LocalInputLevel01, wantsNetworkTransmit);
+    }
+
+    private void DownsampleStereoChunkTo16kMono(Vector2[] stereo, float ratio, float gateGain)
+    {
+        var len = stereo.Length;
+        if (len == 0)
+        {
+            return;
+        }
+
+        var halfWindow = Math.Max(0, (int)MathF.Floor(ratio * 0.5f));
+        var pos = _resampleCarryPos;
+
+        while (pos < len - 1)
+        {
+            float sample;
+            if (pos < 0f)
+            {
+                // 직전 청크의 마지막 샘플과 현재 청크의 첫 샘플 사이 선형 보간 (경계 위상 드롭 0)
+                var frac = pos + 1f;
+                var m1 = (stereo[0].X + stereo[0].Y) * 0.5f;
+                sample = _prevCaptureMono + (m1 - _prevCaptureMono) * frac;
+            }
+            else if (halfWindow >= 1)
+            {
+                // 44.1/48kHz -> 16kHz 데시메이션 전 경량 박스카 안티앨리어싱 평균 + 선형 보간
+                var center = (int)pos;
+                var from = Math.Max(0, center - halfWindow);
+                var to = Math.Min(len - 1, center + halfWindow);
+                var sum = 0f;
+                var count = 0;
+                for (var k = from; k <= to; k++)
+                {
+                    sum += (stereo[k].X + stereo[k].Y) * 0.5f;
+                    count++;
+                }
+
+                sample = count > 0 ? sum / count : 0f;
+            }
+            else
+            {
+                var idx0 = (int)pos;
+                var frac = pos - idx0;
+                var m0 = (stereo[idx0].X + stereo[idx0].Y) * 0.5f;
+                var m1 = (stereo[idx0 + 1].X + stereo[idx0 + 1].Y) * 0.5f;
+                sample = m0 + (m1 - m0) * frac;
+            }
+
+            var gated = sample * gateGain;
+            var pcm16 = (short)Math.Clamp((int)MathF.Round(gated * 32767f), short.MinValue, short.MaxValue);
+            _capturePcmQueue.Add(pcm16);
+            pos += ratio;
+        }
+
+        _prevCaptureMono = (stereo[len - 1].X + stereo[len - 1].Y) * 0.5f;
+        // pos가 [len - 1, len)에 남았으면 음수 오프셋으로 이월해 다음 청크 첫 구간에서 정확히 보간
+        _resampleCarryPos = pos - len;
+    }
+
+    private void ResetCaptureResamplerState()
+    {
+        _capturePcmQueue.Clear();
+        _resampleCarryPos = 0f;
+        _prevCaptureMono = 0f;
+        _smoothedGateGain = 0f;
+    }
+
+    private void EnsureLoopbackPlayback()
+    {
+        if (_loopbackPlayer is null)
+        {
+            var generator = new AudioStreamGenerator
+            {
+                MixRate = ImaAdpcmCodec.TargetSampleRateHz,
+                BufferLength = GeneratorBufferSeconds
+            };
+            var player = new AudioStreamPlayer
+            {
+                Name = "VoiceLoopbackSelfTestPlayer",
+                Bus = AudioManagerNode.VoiceBusName,
+                Stream = generator
+            };
+            AddChild(player);
+            player.Play();
+
+            _loopbackPlayer = player;
+            _loopbackPlayback = player.GetStreamPlayback() as AudioStreamGeneratorPlayback;
+            _loopbackCapacityFrames = _loopbackPlayback is not null
+                ? Math.Max(DefaultGeneratorCapacityFrames, _loopbackPlayback.GetFramesAvailable())
+                : DefaultGeneratorCapacityFrames;
+            _loopbackNeedsFadeIn = true;
+        }
+        else if (!_loopbackPlayer.Playing)
+        {
+            _loopbackPlayer.Play();
+            _loopbackPlayback = _loopbackPlayer.GetStreamPlayback() as AudioStreamGeneratorPlayback;
+            _loopbackNeedsFadeIn = true;
+        }
+    }
+
+    private void StopLoopbackPlayback()
+    {
+        _loopbackPlayback?.ClearBuffer();
+        if (_loopbackPlayer is not null && _loopbackPlayer.Playing)
+        {
+            _loopbackPlayer.Stop();
+        }
+
+        _loopbackNeedsFadeIn = true;
     }
 
     #endregion
@@ -566,22 +765,67 @@ public partial class VoiceChatManagerNode : Node
             return;
         }
 
-        var avail = state.Playback.GetFramesAvailable();
-        var pushCount = Math.Min(avail, pcmSamples.Length);
-        if (pushCount <= 0)
+        var capacity = state.CapacityFrames;
+        var needsFadeIn = state.NeedsFadeIn;
+        PushDecodedPcmToPlayback(state.Playback, ref capacity, ref needsFadeIn, pcmSamples, state.VolumeScale);
+        state.CapacityFrames = capacity;
+        state.NeedsFadeIn = needsFadeIn;
+    }
+
+    private static void PushDecodedPcmToPlayback(
+        AudioStreamGeneratorPlayback playback,
+        ref int capacityFrames,
+        ref bool needsFadeIn,
+        short[] pcmSamples,
+        float volumeScale)
+    {
+        var avail = playback.GetFramesAvailable();
+        if (avail > capacityFrames)
+        {
+            capacityFrames = avail;
+        }
+
+        var queued = Math.Max(0, capacityFrames - avail);
+
+        // 버퍼 지연 누적 상한(~140ms) 초과 또는 1프레임 공간 부족 시 오래된 잔여 버퍼를 비워 실시간성 유지
+        if (queued > MaxJitterBufferQueuedFrames || avail < pcmSamples.Length)
+        {
+            playback.ClearBuffer();
+            avail = playback.GetFramesAvailable();
+            if (avail > capacityFrames)
+            {
+                capacityFrames = avail;
+            }
+
+            queued = 0;
+            needsFadeIn = true;
+        }
+
+        if (avail < pcmSamples.Length)
         {
             return;
         }
 
-        var stereoOut = new Vector2[pushCount];
-        var gain = state.VolumeScale / 32768f;
-        for (var i = 0; i < pushCount; i++)
+        // 언더런 직후/새 발화 시작 시 20ms 무음 지터 쿠션을 선삽입해 다음 UDP 패킷 지터로 인한 딱딱 끊김 방지
+        if (queued <= 64 && avail >= pcmSamples.Length + JitterPreRollFrames)
         {
-            var s = Mathf.Clamp(pcmSamples[i] * gain, -1f, 1f);
+            var preRoll = new Vector2[JitterPreRollFrames];
+            playback.PushBuffer(preRoll);
+            needsFadeIn = true;
+        }
+
+        var stereoOut = new Vector2[pcmSamples.Length];
+        var gain = volumeScale / 32768f;
+        var fadeLen = needsFadeIn ? Math.Min(FadeInSamples, pcmSamples.Length) : 0;
+        for (var i = 0; i < pcmSamples.Length; i++)
+        {
+            var fade = i < fadeLen ? (i + 1) / (float)fadeLen : 1.0f;
+            var s = Mathf.Clamp(pcmSamples[i] * gain * fade, -1f, 1f);
             stereoOut[i] = new Vector2(s, s);
         }
 
-        state.Playback.PushBuffer(stereoOut);
+        playback.PushBuffer(stereoOut);
+        needsFadeIn = false;
     }
 
     private void EnsurePeerGeneratorPlayback(PeerPlaybackState state)
@@ -591,7 +835,7 @@ public partial class VoiceChatManagerNode : Node
             var generator = new AudioStreamGenerator
             {
                 MixRate = ImaAdpcmCodec.TargetSampleRateHz,
-                BufferLength = 0.25f
+                BufferLength = GeneratorBufferSeconds
             };
             var player = new AudioStreamPlayer
             {
@@ -604,11 +848,16 @@ public partial class VoiceChatManagerNode : Node
 
             state.Player = player;
             state.Playback = player.GetStreamPlayback() as AudioStreamGeneratorPlayback;
+            state.CapacityFrames = state.Playback is not null
+                ? Math.Max(DefaultGeneratorCapacityFrames, state.Playback.GetFramesAvailable())
+                : DefaultGeneratorCapacityFrames;
+            state.NeedsFadeIn = true;
         }
         else if (!state.Player.Playing)
         {
             state.Player.Play();
             state.Playback = state.Player.GetStreamPlayback() as AudioStreamGeneratorPlayback;
+            state.NeedsFadeIn = true;
         }
     }
 
@@ -709,14 +958,25 @@ public partial class VoiceChatManagerNode : Node
 
     private void HandlePhaseChanged(PhaseSnapshot snapshot)
     {
-        _capturePcmQueue.Clear();
+        // 경기가 시작되거나 페이즈가 전환되면 실전 하울링 사고 방지를 위해 코덱 루프백 테스트를 자동 OFF
+        if (IsLoopbackTestEnabled)
+        {
+            SetLoopbackTestEnabled(false);
+        }
+
+        ResetCaptureResamplerState();
         ClearAllSpeakingVisuals();
         OnVoiceConfigOrMuteChanged?.Invoke();
     }
 
     private void HandleMatchReset()
     {
-        _capturePcmQueue.Clear();
+        if (IsLoopbackTestEnabled)
+        {
+            SetLoopbackTestEnabled(false);
+        }
+
+        ResetCaptureResamplerState();
         ClearAllSpeakingVisuals();
         OnVoiceConfigOrMuteChanged?.Invoke();
     }
@@ -756,7 +1016,12 @@ public partial class VoiceChatManagerNode : Node
 
     private void HandleSessionDisconnected()
     {
-        _capturePcmQueue.Clear();
+        if (IsLoopbackTestEnabled)
+        {
+            SetLoopbackTestEnabled(false);
+        }
+
+        ResetCaptureResamplerState();
         ClearAllSpeakingVisuals();
         StopAllPeerPlayback();
         OnVoiceConfigOrMuteChanged?.Invoke();

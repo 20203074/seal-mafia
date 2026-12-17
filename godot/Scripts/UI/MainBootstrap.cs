@@ -66,6 +66,7 @@ public partial class MainBootstrap : Control
         AddChild(stateMachine);
 
         var isAutoPlay = AutoPlayScenarioRunner.IsAutoPlayRequested();
+        var preserveWindow = HasCmdlineUserFlag("--preserve-window");
 
         // 3. 2D 셰이더 무대 배경 + 오디오 매니저(Master/BGM/SFX/Voice) + 사용자 설정 로드
         var stageBackdrop = new StageBackdropNode
@@ -75,10 +76,10 @@ public partial class MainBootstrap : Control
         AddChild(stageBackdrop);
         stageBackdrop.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
 
-        var settingsStore = new UserSettingsStore(isAutoPlayMode: isAutoPlay);
+        var settingsStore = new UserSettingsStore(isAutoPlayMode: isAutoPlay, preserveStartupWindow: preserveWindow);
         settingsStore.Load();
         settingsStore.ApplyAudioSettings();
-        settingsStore.ApplyDisplaySettings();
+        settingsStore.ApplyDisplaySettings(isStartup: true);
 
         var audioManager = new AudioManagerNode
         {
@@ -179,9 +180,10 @@ public partial class MainBootstrap : Control
         nightLogView.Initialize(securityBridge, themeManager);
         SyncFeedBadges();
 
-        // 7. 로컬 멀티 인스턴스 식별용 창 제목 갱신 연결
+        // 7. 로컬 멀티 인스턴스 식별용 창 제목 갱신 및 로비↔테이블 화면 배타적 가시성 방어 동기화
         securityBridge.OnSessionStarted += HandleSessionStarted;
         securityBridge.OnSessionDisconnected += HandleSessionDisconnected;
+        securityBridge.OnPhaseChanged += HandleAuthoritativePhaseVisibility;
         UpdateWindowTitle("물범마피아 (Seal Mafia)");
 
         // 8. E2E 자동 테스트 모드(--autoplay 사용자 인자 존재 시에만 활성화, 일반 F5 실행 시 동작 0)
@@ -229,6 +231,7 @@ public partial class MainBootstrap : Control
         {
             _securityBridge.OnSessionStarted -= HandleSessionStarted;
             _securityBridge.OnSessionDisconnected -= HandleSessionDisconnected;
+            _securityBridge.OnPhaseChanged -= HandleAuthoritativePhaseVisibility;
         }
     }
 
@@ -264,6 +267,20 @@ public partial class MainBootstrap : Control
         _tableHudView?.UpdateFeedToggleBadge(_nightLogView.Visible, _nightLogView.UnreadCount);
     }
 
+    private void HandleAuthoritativePhaseVisibility(PhaseSnapshot snapshot)
+    {
+        var isLobby = snapshot.Phase == GamePhase.Lobby;
+        if (_lobbyPanelView is not null && _lobbyPanelView.Visible != isLobby)
+        {
+            _lobbyPanelView.Visible = isLobby;
+        }
+
+        if (_tableHudView is not null && _tableHudView.Visible == isLobby)
+        {
+            _tableHudView.Visible = !isLobby;
+        }
+    }
+
     private void HandleSessionStarted(long peerId, bool isHost)
     {
         var roleLabel = isHost ? "HOST" : "CLIENT";
@@ -273,6 +290,19 @@ public partial class MainBootstrap : Control
     private void HandleSessionDisconnected()
     {
         UpdateWindowTitle("물범마피아 (Seal Mafia)");
+    }
+
+    private static bool HasCmdlineUserFlag(string flag)
+    {
+        foreach (var arg in OS.GetCmdlineUserArgs())
+        {
+            if (string.Equals(arg, flag, System.StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private void UpdateWindowTitle(string title)

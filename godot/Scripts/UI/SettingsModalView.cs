@@ -8,15 +8,18 @@ using Godot;
 namespace Game.UI;
 
 /// <summary>
-/// ESC 키 또는 우측 상단 '⚙ 설정' 버튼으로 열고 닫는 인게임 설정 모달.
-/// - 오디오: 전체(Master) / 배경음(BGM) / 효과음(SFX) / 음성 채팅(Voice) 볼륨 슬라이더(0~100%), 각 음소거 토글, 효과음 미리듣기.
-/// - 음성 채팅: 입력 방식(PTT V키 / VAD 자유발화), VAD 감도 슬라이더, 마이크 입력 장치 드롭다운, 실시간 테스트 게이지, 참가자별 개별 음소거/볼륨(0~150%).
-/// - 화면: 창 모드 / 테두리 없는 전체화면 전환, 해상도 프리셋(1280×720, 1600×900, 1920×1080).
-/// - 방/접속 정보: 현재 방 IP:포트 표시 및 클립보드 복사.
+/// ESC 키 또는 우측 상단 '⚙ 설정' 버튼으로 열고 닫는 2탭 구조 인게임 설정 모달.
+/// - 탭 1 [🔊 오디오 · 음성]: Master/BGM/SFX/Voice 볼륨·음소거, 효과음 미리듣기, 입력 방식(PTT/VAD),
+///   마이크 장치 선택, 실시간 입력 게이지, '내 목소리 테스트(코덱 루프백)' 토글, 참가자별 개별 음량(0~150%).
+/// - 탭 2 [🖥️ 화면 · 방 정보]: 창 모드 / 테두리 없는 전체화면, 해상도 프리셋, 현재 방 IP:포트 표시·복사.
+/// - 모달을 닫거나 경기가 시작되면 코덱 루프백 테스트를 자동 OFF하여 실전 하울링을 방지한다.
 /// </summary>
 [GlobalClass]
 public partial class SettingsModalView : Control
 {
+    public const int TabAudioVoice = 0;
+    public const int TabDisplayRoom = 1;
+
     private SessionSecurityBridge? _securityBridge;
     private ThemeManager? _themeManager;
     private AudioManagerNode? _audioManager;
@@ -27,7 +30,14 @@ public partial class SettingsModalView : Control
     private PanelContainer _modalCard = null!;
     private Label _titleLabel = null!;
 
-    // 오디오 컨트롤 (Master / BGM / SFX / Voice)
+    // 2탭 네비게이션
+    private Button _audioTabButton = null!;
+    private Button _displayTabButton = null!;
+    private VBoxContainer _audioTabContent = null!;
+    private VBoxContainer _displayTabContent = null!;
+    private int _activeTabIndex = TabAudioVoice;
+
+    // 탭 1: 오디오 볼륨 (Master / BGM / SFX / Voice)
     private HSlider _masterSlider = null!;
     private Label _masterValueLabel = null!;
     private CheckButton _masterMuteToggle = null!;
@@ -46,7 +56,8 @@ public partial class SettingsModalView : Control
 
     private Button _testSfxButton = null!;
 
-    // 음성 채팅 입력 설정 및 참가자별 볼륨 컨트롤
+    // 탭 1: 음성 입력 · 코덱 루프백 · 참가자별 음량
+    private Button _loopbackTestButton = null!;
     private Button _pttModeButton = null!;
     private Button _vadModeButton = null!;
     private HSlider _vadThresholdSlider = null!;
@@ -56,13 +67,13 @@ public partial class SettingsModalView : Control
     private Label _micStatusLabel = null!;
     private VBoxContainer _peerVoiceListBox = null!;
 
-    // 화면 컨트롤
+    // 탭 2: 화면 및 해상도
     private Button _windowedButton = null!;
     private Button _fullscreenButton = null!;
     private readonly List<(Vector2I Size, Button Btn)> _resolutionButtons = new();
     private Label _displayNoteLabel = null!;
 
-    // 방 / 접속 정보 컨트롤
+    // 탭 2: 방 / 접속 정보
     private Label _roomEndpointLabel = null!;
     private Button _copyRoomButton = null!;
     private Label _copyFeedbackLabel = null!;
@@ -71,7 +82,23 @@ public partial class SettingsModalView : Control
     private bool _suppressUiEvents;
 
     public bool IsOpen => Visible;
-    public bool HasVoiceSettingsUi => _isBuilt && _voiceSlider is not null && _pttModeButton is not null && _inputDeviceOption is not null && _micTestLevelBar is not null;
+    public int ActiveTabIndex => _activeTabIndex;
+
+    public bool HasVoiceSettingsUi =>
+        _isBuilt &&
+        _voiceSlider is not null &&
+        _pttModeButton is not null &&
+        _inputDeviceOption is not null &&
+        _micTestLevelBar is not null &&
+        _loopbackTestButton is not null;
+
+    public bool HasTwoTabLayout =>
+        _isBuilt &&
+        _audioTabButton is not null &&
+        _displayTabButton is not null &&
+        _audioTabContent is not null &&
+        _displayTabContent is not null &&
+        _loopbackTestButton is not null;
 
     public void Initialize(
         SessionSecurityBridge securityBridge,
@@ -94,16 +121,24 @@ public partial class SettingsModalView : Control
         _securityBridge.OnPlayersUpdated += HandlePlayersUpdated;
         _themeManager.OnThemeChanged += HandleThemeChanged;
 
+        if (_voiceManager is not null)
+        {
+            _voiceManager.OnLoopbackStateChanged += HandleLoopbackStateChanged;
+            _voiceManager.OnVoiceConfigOrMuteChanged += HandleVoiceConfigChanged;
+        }
+
         ApplyThemeStyling(_themeManager.CurrentTheme);
         RefreshInputDeviceOptions();
         SyncControlsFromStore();
         RefreshPeerVoiceList();
         RefreshRoomInfo();
+        SelectTab(TabAudioVoice, playClick: false);
         Visible = false;
     }
 
     public override void _ExitTree()
     {
+        _voiceManager?.SetLoopbackTestEnabled(false);
         Unsubscribe();
     }
 
@@ -129,13 +164,14 @@ public partial class SettingsModalView : Control
         }
     }
 
-    public void Open()
+    public void Open(int initialTabIndex = TabAudioVoice)
     {
         EnsureUiBuilt();
         RefreshInputDeviceOptions();
         SyncControlsFromStore();
         RefreshPeerVoiceList();
         RefreshRoomInfo();
+        SelectTab(initialTabIndex, playClick: false);
         _copyFeedbackLabel.Visible = false;
         Visible = true;
         _audioManager?.PlayUiClick();
@@ -143,6 +179,9 @@ public partial class SettingsModalView : Control
 
     public void Close()
     {
+        // 설정 모달을 닫을 때 코덱 루프백 테스트를 항상 자동 OFF하여 실전 하울링 사고를 방지
+        _voiceManager?.SetLoopbackTestEnabled(false);
+
         if (!Visible)
         {
             return;
@@ -164,6 +203,33 @@ public partial class SettingsModalView : Control
         }
     }
 
+    public void SelectTab(int tabIndex, bool playClick = true)
+    {
+        EnsureUiBuilt();
+        var clamped = tabIndex == TabDisplayRoom ? TabDisplayRoom : TabAudioVoice;
+        _activeTabIndex = clamped;
+
+        _audioTabContent.Visible = clamped == TabAudioVoice;
+        _displayTabContent.Visible = clamped == TabDisplayRoom;
+
+        if (clamped == TabAudioVoice)
+        {
+            RefreshPeerVoiceList();
+            RefreshVoiceInputUi();
+        }
+        else
+        {
+            RefreshDisplayButtons();
+            RefreshRoomInfo();
+        }
+
+        RefreshTabButtonStyles();
+        if (playClick)
+        {
+            _audioManager?.PlayUiClick();
+        }
+    }
+
     private void Unsubscribe()
     {
         if (_securityBridge is not null)
@@ -171,6 +237,12 @@ public partial class SettingsModalView : Control
             _securityBridge.OnSessionStarted -= HandleSessionChanged;
             _securityBridge.OnSessionDisconnected -= HandleSessionDisconnected;
             _securityBridge.OnPlayersUpdated -= HandlePlayersUpdated;
+        }
+
+        if (_voiceManager is not null)
+        {
+            _voiceManager.OnLoopbackStateChanged -= HandleLoopbackStateChanged;
+            _voiceManager.OnVoiceConfigOrMuteChanged -= HandleVoiceConfigChanged;
         }
 
         if (_themeManager is not null)
@@ -214,7 +286,7 @@ public partial class SettingsModalView : Control
         _modalCard = new PanelContainer
         {
             Name = "SettingsModalCard",
-            CustomMinimumSize = new Vector2(650, 580),
+            CustomMinimumSize = new Vector2(690, 560),
             MouseFilter = MouseFilterEnum.Stop
         };
         center.AddChild(_modalCard);
@@ -223,7 +295,7 @@ public partial class SettingsModalView : Control
         outerVBox.AddThemeConstantOverride("separation", 8);
         _modalCard.AddChild(outerVBox);
 
-        // 헤더 (스크롤 바깥 상단 고정)
+        // 헤더
         var headerRow = new HBoxContainer();
         headerRow.AddThemeConstantOverride("separation", 8);
         outerVBox.AddChild(headerRow);
@@ -234,7 +306,7 @@ public partial class SettingsModalView : Control
             Text = "⚙ 게임 설정",
             SizeFlagsHorizontal = SizeFlags.ExpandFill
         };
-        _titleLabel.AddThemeFontSizeOverride("font_size", 22);
+        _titleLabel.AddThemeFontSizeOverride("font_size", 21);
         ThemeApplier.ApplyDisplayFontIfAvailable(_titleLabel);
         headerRow.AddChild(_titleLabel);
 
@@ -242,42 +314,78 @@ public partial class SettingsModalView : Control
         {
             Name = "SettingsCloseButton",
             Text = "닫기 [ESC]",
-            CustomMinimumSize = new Vector2(104, 32)
+            CustomMinimumSize = new Vector2(104, 30)
         };
         closeBtn.Pressed += Close;
         headerRow.AddChild(closeBtn);
 
+        // 상단 2탭 전환 바
+        var tabBar = new HBoxContainer { Name = "SettingsTabBar" };
+        tabBar.AddThemeConstantOverride("separation", 8);
+        outerVBox.AddChild(tabBar);
+
+        _audioTabButton = new Button
+        {
+            Name = "SettingsTabAudioButton",
+            Text = "🔊 오디오 · 음성",
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            CustomMinimumSize = new Vector2(0, 34)
+        };
+        _audioTabButton.AddThemeFontSizeOverride("font_size", 14);
+        ThemeApplier.ApplyDisplayFontIfAvailable(_audioTabButton);
+        _audioTabButton.Pressed += () => SelectTab(TabAudioVoice);
+        tabBar.AddChild(_audioTabButton);
+
+        _displayTabButton = new Button
+        {
+            Name = "SettingsTabDisplayButton",
+            Text = "🖥️ 화면 · 방 정보",
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            CustomMinimumSize = new Vector2(0, 34)
+        };
+        _displayTabButton.AddThemeFontSizeOverride("font_size", 14);
+        ThemeApplier.ApplyDisplayFontIfAvailable(_displayTabButton);
+        _displayTabButton.Pressed += () => SelectTab(TabDisplayRoom);
+        tabBar.AddChild(_displayTabButton);
+
         outerVBox.AddChild(new HSeparator());
 
-        // 본문 스크롤 영역 (모든 섹션이 1280x720 및 축소 창에서도 잘리지 않음)
-        var scroll = new ScrollContainer
+        // 탭 1: 오디오 · 음성 (1280×720 기준 전체 한눈에 배치, 참가자 목록만 컴팩트 스크롤)
+        _audioTabContent = new VBoxContainer
         {
-            Name = "SettingsContentScroll",
-            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
+            Name = "AudioVoiceTabContent",
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
             SizeFlagsVertical = SizeFlags.ExpandFill
         };
-        outerVBox.AddChild(scroll);
+        _audioTabContent.AddThemeConstantOverride("separation", 6);
+        outerVBox.AddChild(_audioTabContent);
+        BuildAudioVoiceTab(_audioTabContent);
 
-        var rootVBox = new VBoxContainer
+        // 탭 2: 화면 · 방 정보 (스크롤 없음)
+        _displayTabContent = new VBoxContainer
         {
-            Name = "SettingsRootVBox",
-            SizeFlagsHorizontal = SizeFlags.ExpandFill
+            Name = "DisplayRoomTabContent",
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+            Visible = false
         };
-        rootVBox.AddThemeConstantOverride("separation", 8);
-        scroll.AddChild(rootVBox);
+        _displayTabContent.AddThemeConstantOverride("separation", 10);
+        outerVBox.AddChild(_displayTabContent);
+        BuildDisplayRoomTab(_displayTabContent);
+    }
 
-        // 1. 오디오 볼륨 섹션 (Master / BGM / SFX / Voice)
+    private void BuildAudioVoiceTab(VBoxContainer parent)
+    {
         var audioHeaderRow = new HBoxContainer();
         audioHeaderRow.AddThemeConstantOverride("separation", 8);
-        rootVBox.AddChild(audioHeaderRow);
+        parent.AddChild(audioHeaderRow);
 
         var audioHeader = new Label
         {
-            Text = "🔊 오디오 볼륨 (Master / BGM / SFX / Voice)",
+            Text = "🔊 오디오 볼륨",
             SizeFlagsHorizontal = SizeFlags.ExpandFill
         };
-        audioHeader.AddThemeFontSizeOverride("font_size", 16);
+        audioHeader.AddThemeFontSizeOverride("font_size", 15);
         ThemeApplier.ApplyDisplayFontIfAvailable(audioHeader);
         audioHeaderRow.AddChild(audioHeader);
 
@@ -285,41 +393,59 @@ public partial class SettingsModalView : Control
         {
             Name = "TestSfxButton",
             Text = "🔔 효과음 미리듣기",
-            CustomMinimumSize = new Vector2(148, 28)
+            CustomMinimumSize = new Vector2(142, 26)
         };
         _testSfxButton.AddThemeFontSizeOverride("font_size", 12);
         _testSfxButton.Pressed += () => _audioManager?.PlayTestSfx();
         audioHeaderRow.AddChild(_testSfxButton);
 
         (_masterSlider, _masterValueLabel, _masterMuteToggle) = CreateVolumeRow(
-            rootVBox, "전체 (Master)", "Master", OnAudioControlsChanged);
+            parent, "전체 (Master)", "Master", OnAudioControlsChanged);
         (_bgmSlider, _bgmValueLabel, _bgmMuteToggle) = CreateVolumeRow(
-            rootVBox, "배경음 (BGM)", "Bgm", OnAudioControlsChanged);
+            parent, "배경음 (BGM)", "Bgm", OnAudioControlsChanged);
         (_sfxSlider, _sfxValueLabel, _sfxMuteToggle) = CreateVolumeRow(
-            rootVBox, "효과음 (SFX)", "Sfx", OnAudioControlsChanged);
+            parent, "효과음 (SFX)", "Sfx", OnAudioControlsChanged);
         (_voiceSlider, _voiceValueLabel, _voiceMuteToggle) = CreateVolumeRow(
-            rootVBox, "음성 채팅 (Voice)", "Voice", OnAudioControlsChanged);
+            parent, "음성 채팅 (Voice)", "Voice", OnAudioControlsChanged);
 
-        rootVBox.AddChild(new HSeparator());
+        parent.AddChild(new HSeparator());
 
-        // 2. 음성 채팅 입력 및 참가자별 음량 섹션
-        var voiceHeader = new Label { Text = "🎙️ 음성 채팅 입력 · 장치 · 참가자별 음량" };
-        voiceHeader.AddThemeFontSizeOverride("font_size", 16);
+        // 음성 입력 + 코덱 루프백 테스트 헤더
+        var voiceHeaderRow = new HBoxContainer();
+        voiceHeaderRow.AddThemeConstantOverride("separation", 8);
+        parent.AddChild(voiceHeaderRow);
+
+        var voiceHeader = new Label
+        {
+            Text = "🎙️ 마이크 입력 · 코덱 테스트",
+            SizeFlagsHorizontal = SizeFlags.ExpandFill
+        };
+        voiceHeader.AddThemeFontSizeOverride("font_size", 15);
         ThemeApplier.ApplyDisplayFontIfAvailable(voiceHeader);
-        rootVBox.AddChild(voiceHeader);
+        voiceHeaderRow.AddChild(voiceHeader);
+
+        _loopbackTestButton = new Button
+        {
+            Name = "VoiceLoopbackTestButton",
+            Text = "🎧 내 목소리 테스트 (코덱 루프백): OFF",
+            CustomMinimumSize = new Vector2(246, 28)
+        };
+        _loopbackTestButton.AddThemeFontSizeOverride("font_size", 12);
+        _loopbackTestButton.Pressed += OnLoopbackTestToggled;
+        voiceHeaderRow.AddChild(_loopbackTestButton);
 
         var voiceModeRow = new HBoxContainer { Name = "VoiceInputModeRow" };
         voiceModeRow.AddThemeConstantOverride("separation", 8);
-        rootVBox.AddChild(voiceModeRow);
+        parent.AddChild(voiceModeRow);
 
         _pttModeButton = new Button
         {
             Name = "VoicePttModeButton",
             Text = "눌러서 말하기 (PTT · V키)",
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
-            CustomMinimumSize = new Vector2(0, 32)
+            CustomMinimumSize = new Vector2(0, 29)
         };
-        _pttModeButton.AddThemeFontSizeOverride("font_size", 13);
+        _pttModeButton.AddThemeFontSizeOverride("font_size", 12);
         _pttModeButton.Pressed += () => SetVoiceMode(usePushToTalk: true);
         voiceModeRow.AddChild(_pttModeButton);
 
@@ -328,23 +454,24 @@ public partial class SettingsModalView : Control
             Name = "VoiceVadModeButton",
             Text = "음성 감지 자유발화 (VAD)",
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
-            CustomMinimumSize = new Vector2(0, 32)
+            CustomMinimumSize = new Vector2(0, 29)
         };
-        _vadModeButton.AddThemeFontSizeOverride("font_size", 13);
+        _vadModeButton.AddThemeFontSizeOverride("font_size", 12);
         _vadModeButton.Pressed += () => SetVoiceMode(usePushToTalk: false);
         voiceModeRow.AddChild(_vadModeButton);
 
+        // VAD 감도 + 마이크 장치
         var vadRow = new HBoxContainer { Name = "VadSensitivityRow" };
         vadRow.AddThemeConstantOverride("separation", 8);
-        rootVBox.AddChild(vadRow);
+        parent.AddChild(vadRow);
 
         var vadTitle = new Label
         {
             Text = "VAD 감지 감도",
-            CustomMinimumSize = new Vector2(132, 0),
+            CustomMinimumSize = new Vector2(124, 0),
             VerticalAlignment = VerticalAlignment.Center
         };
-        vadTitle.AddThemeFontSizeOverride("font_size", 14);
+        vadTitle.AddThemeFontSizeOverride("font_size", 13);
         vadRow.AddChild(vadTitle);
 
         _vadThresholdSlider = new HSlider
@@ -364,45 +491,45 @@ public partial class SettingsModalView : Control
         {
             Name = "VadThresholdValueLabel",
             Text = "14%",
-            CustomMinimumSize = new Vector2(46, 0),
+            CustomMinimumSize = new Vector2(44, 0),
             HorizontalAlignment = HorizontalAlignment.Right
         };
-        _vadThresholdLabel.AddThemeFontSizeOverride("font_size", 13);
+        _vadThresholdLabel.AddThemeFontSizeOverride("font_size", 12);
         vadRow.AddChild(_vadThresholdLabel);
 
         var deviceRow = new HBoxContainer { Name = "MicDeviceRow" };
         deviceRow.AddThemeConstantOverride("separation", 8);
-        rootVBox.AddChild(deviceRow);
+        parent.AddChild(deviceRow);
 
         var devLabel = new Label
         {
             Text = "마이크 장치",
-            CustomMinimumSize = new Vector2(132, 0),
+            CustomMinimumSize = new Vector2(124, 0),
             VerticalAlignment = VerticalAlignment.Center
         };
-        devLabel.AddThemeFontSizeOverride("font_size", 14);
+        devLabel.AddThemeFontSizeOverride("font_size", 13);
         deviceRow.AddChild(devLabel);
 
         _inputDeviceOption = new OptionButton
         {
             Name = "MicInputDeviceOption",
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
-            CustomMinimumSize = new Vector2(0, 30)
+            CustomMinimumSize = new Vector2(0, 28)
         };
         _inputDeviceOption.ItemSelected += OnInputDeviceSelected;
         deviceRow.AddChild(_inputDeviceOption);
 
         var micGaugeRow = new HBoxContainer { Name = "MicTestGaugeRow" };
         micGaugeRow.AddThemeConstantOverride("separation", 8);
-        rootVBox.AddChild(micGaugeRow);
+        parent.AddChild(micGaugeRow);
 
         var gaugeLbl = new Label
         {
             Text = "마이크 입력 레벨",
-            CustomMinimumSize = new Vector2(132, 0),
+            CustomMinimumSize = new Vector2(124, 0),
             VerticalAlignment = VerticalAlignment.Center
         };
-        gaugeLbl.AddThemeFontSizeOverride("font_size", 14);
+        gaugeLbl.AddThemeFontSizeOverride("font_size", 13);
         micGaugeRow.AddChild(gaugeLbl);
 
         _micTestLevelBar = new ProgressBar
@@ -413,7 +540,7 @@ public partial class SettingsModalView : Control
             Value = 0,
             ShowPercentage = false,
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
-            CustomMinimumSize = new Vector2(120, 14),
+            CustomMinimumSize = new Vector2(120, 13),
             SizeFlagsVertical = SizeFlags.ShrinkCenter
         };
         micGaugeRow.AddChild(_micTestLevelBar);
@@ -422,39 +549,56 @@ public partial class SettingsModalView : Control
         {
             Name = "MicAvailabilityLabel",
             Text = "대기",
-            CustomMinimumSize = new Vector2(104, 0),
+            CustomMinimumSize = new Vector2(150, 0),
             HorizontalAlignment = HorizontalAlignment.Right
         };
         _micStatusLabel.AddThemeFontSizeOverride("font_size", 12);
         micGaugeRow.AddChild(_micStatusLabel);
 
-        var peerListHeader = new Label { Text = "참가자별 개별 음량 (0~150%) / 음소거" };
+        parent.AddChild(new HSeparator());
+
+        // 참가자별 개별 볼륨/음소거 영역만 최소 스크롤 처리 (경기 중 빠른 뮤트 접근)
+        var peerListHeader = new Label { Text = "👥 참가자별 개별 음량 (0~150%) / 음소거" };
         peerListHeader.AddThemeFontSizeOverride("font_size", 13);
-        peerListHeader.AddThemeColorOverride("font_color", new Color(0.82f, 0.92f, 1.0f, 0.90f));
-        rootVBox.AddChild(peerListHeader);
+        peerListHeader.AddThemeColorOverride("font_color", new Color(0.84f, 0.94f, 1.0f, 0.94f));
+        parent.AddChild(peerListHeader);
 
-        _peerVoiceListBox = new VBoxContainer { Name = "PeerVoiceControlList" };
-        _peerVoiceListBox.AddThemeConstantOverride("separation", 4);
-        rootVBox.AddChild(_peerVoiceListBox);
+        var peerScroll = new ScrollContainer
+        {
+            Name = "PeerVoiceScroll",
+            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+            CustomMinimumSize = new Vector2(0, 88)
+        };
+        parent.AddChild(peerScroll);
 
-        rootVBox.AddChild(new HSeparator());
+        _peerVoiceListBox = new VBoxContainer
+        {
+            Name = "PeerVoiceControlList",
+            SizeFlagsHorizontal = SizeFlags.ExpandFill
+        };
+        _peerVoiceListBox.AddThemeConstantOverride("separation", 3);
+        peerScroll.AddChild(_peerVoiceListBox);
+    }
 
-        // 3. 화면 섹션
-        var displayHeader = new Label { Text = "🖥️ 화면 및 해상도" };
+    private void BuildDisplayRoomTab(VBoxContainer parent)
+    {
+        var displayHeader = new Label { Text = "🖥️ 화면 모드 및 해상도" };
         displayHeader.AddThemeFontSizeOverride("font_size", 16);
         ThemeApplier.ApplyDisplayFontIfAvailable(displayHeader);
-        rootVBox.AddChild(displayHeader);
+        parent.AddChild(displayHeader);
 
         var modeRow = new HBoxContainer();
-        modeRow.AddThemeConstantOverride("separation", 8);
-        rootVBox.AddChild(modeRow);
+        modeRow.AddThemeConstantOverride("separation", 10);
+        parent.AddChild(modeRow);
 
         _windowedButton = new Button
         {
             Name = "WindowedModeButton",
             Text = "창 모드",
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
-            CustomMinimumSize = new Vector2(0, 32)
+            CustomMinimumSize = new Vector2(0, 36)
         };
         _windowedButton.Pressed += () => SetDisplayMode(fullscreen: false);
         modeRow.AddChild(_windowedButton);
@@ -464,14 +608,14 @@ public partial class SettingsModalView : Control
             Name = "FullscreenModeButton",
             Text = "테두리 없는 전체화면",
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
-            CustomMinimumSize = new Vector2(0, 32)
+            CustomMinimumSize = new Vector2(0, 36)
         };
         _fullscreenButton.Pressed += () => SetDisplayMode(fullscreen: true);
         modeRow.AddChild(_fullscreenButton);
 
         var resRow = new HBoxContainer();
-        resRow.AddThemeConstantOverride("separation", 8);
-        rootVBox.AddChild(resRow);
+        resRow.AddThemeConstantOverride("separation", 10);
+        parent.AddChild(resRow);
 
         foreach (var preset in UserSettingsStore.ResolutionPresets)
         {
@@ -481,7 +625,7 @@ public partial class SettingsModalView : Control
                 Name = $"ResPreset_{size.X}x{size.Y}",
                 Text = $"{size.X} × {size.Y}",
                 SizeFlagsHorizontal = SizeFlags.ExpandFill,
-                CustomMinimumSize = new Vector2(0, 30)
+                CustomMinimumSize = new Vector2(0, 34)
             };
             btn.Pressed += () => SetWindowResolution(size);
             resRow.AddChild(btn);
@@ -496,19 +640,18 @@ public partial class SettingsModalView : Control
         };
         _displayNoteLabel.AddThemeFontSizeOverride("font_size", 12);
         _displayNoteLabel.AddThemeColorOverride("font_color", new Color(0.76f, 0.90f, 1.0f, 0.85f));
-        rootVBox.AddChild(_displayNoteLabel);
+        parent.AddChild(_displayNoteLabel);
 
-        rootVBox.AddChild(new HSeparator());
+        parent.AddChild(new HSeparator());
 
-        // 4. 방 / 접속 정보 섹션
         var roomHeader = new Label { Text = "🌐 현재 방 / 접속 정보" };
         roomHeader.AddThemeFontSizeOverride("font_size", 16);
         ThemeApplier.ApplyDisplayFontIfAvailable(roomHeader);
-        rootVBox.AddChild(roomHeader);
+        parent.AddChild(roomHeader);
 
         var roomRow = new HBoxContainer();
-        roomRow.AddThemeConstantOverride("separation", 8);
-        rootVBox.AddChild(roomRow);
+        roomRow.AddThemeConstantOverride("separation", 10);
+        parent.AddChild(roomRow);
 
         _roomEndpointLabel = new Label
         {
@@ -517,14 +660,14 @@ public partial class SettingsModalView : Control
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
             VerticalAlignment = VerticalAlignment.Center
         };
-        _roomEndpointLabel.AddThemeFontSizeOverride("font_size", 14);
+        _roomEndpointLabel.AddThemeFontSizeOverride("font_size", 15);
         roomRow.AddChild(_roomEndpointLabel);
 
         _copyRoomButton = new Button
         {
             Name = "CopyRoomEndpointButton",
             Text = "📋 IP:포트 복사",
-            CustomMinimumSize = new Vector2(142, 30)
+            CustomMinimumSize = new Vector2(148, 34)
         };
         _copyRoomButton.Pressed += OnCopyRoomEndpointPressed;
         roomRow.AddChild(_copyRoomButton);
@@ -537,7 +680,28 @@ public partial class SettingsModalView : Control
         };
         _copyFeedbackLabel.AddThemeFontSizeOverride("font_size", 12);
         _copyFeedbackLabel.AddThemeColorOverride("font_color", new Color(0.45f, 0.96f, 0.70f, 1.0f));
-        rootVBox.AddChild(_copyFeedbackLabel);
+        parent.AddChild(_copyFeedbackLabel);
+
+        var tipBox = new PanelContainer { Name = "VoiceQuickGuidePanel" };
+        var tipStyle = new StyleBoxFlat
+        {
+            BgColor = new Color(0.06f, 0.14f, 0.24f, 0.72f),
+            BorderColor = new Color(0.45f, 0.82f, 1.0f, 0.45f)
+        };
+        tipStyle.SetBorderWidthAll(1);
+        tipStyle.SetCornerRadiusAll(10);
+        tipStyle.SetContentMarginAll(10f);
+        tipBox.AddThemeStyleboxOverride("panel", tipStyle);
+        parent.AddChild(tipBox);
+
+        var tipLabel = new Label
+        {
+            Text = "💡 실전 음성 안내\n• 기본 발화: [V] 키를 누른 채 말하기(PTT) 또는 [오디오 · 음성] 탭에서 자유발화(VAD) 전환\n• 혼자서도 [내 목소리 테스트]를 켜면 실제 16kHz IMA-ADPCM 코덱 음질과 잡음 게이트를 바로 청음할 수 있습니다.",
+            AutowrapMode = TextServer.AutowrapMode.WordSmart
+        };
+        tipLabel.AddThemeFontSizeOverride("font_size", 12);
+        tipLabel.AddThemeColorOverride("font_color", new Color(0.84f, 0.93f, 1.0f, 0.90f));
+        tipBox.AddChild(tipLabel);
     }
 
     private static (HSlider Slider, Label ValueLabel, CheckButton MuteToggle) CreateVolumeRow(
@@ -553,10 +717,10 @@ public partial class SettingsModalView : Control
         var nameLbl = new Label
         {
             Text = displayLabel,
-            CustomMinimumSize = new Vector2(132, 0),
+            CustomMinimumSize = new Vector2(124, 0),
             VerticalAlignment = VerticalAlignment.Center
         };
-        nameLbl.AddThemeFontSizeOverride("font_size", 14);
+        nameLbl.AddThemeFontSizeOverride("font_size", 13);
         row.AddChild(nameLbl);
 
         var slider = new HSlider
@@ -580,15 +744,16 @@ public partial class SettingsModalView : Control
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Center
         };
-        pctLbl.AddThemeFontSizeOverride("font_size", 13);
+        pctLbl.AddThemeFontSizeOverride("font_size", 12);
         row.AddChild(pctLbl);
 
         var muteToggle = new CheckButton
         {
             Name = $"{keyPrefix}MuteToggle",
             Text = "음소거",
-            CustomMinimumSize = new Vector2(98, 0)
+            CustomMinimumSize = new Vector2(92, 0)
         };
+        muteToggle.AddThemeFontSizeOverride("font_size", 12);
         muteToggle.Toggled += _ => onChanged();
         row.AddChild(muteToggle);
 
@@ -623,6 +788,18 @@ public partial class SettingsModalView : Control
         UpdateVolumeLabels();
         _settings.ApplyAudioSettings();
         _settings.Save();
+    }
+
+    private void OnLoopbackTestToggled()
+    {
+        if (_voiceManager is null)
+        {
+            return;
+        }
+
+        _audioManager?.PlayUiClick();
+        _voiceManager.SetLoopbackTestEnabled(!_voiceManager.IsLoopbackTestEnabled);
+        RefreshVoiceInputUi();
     }
 
     private void SetVoiceMode(bool usePushToTalk)
@@ -677,6 +854,7 @@ public partial class SettingsModalView : Control
         var selectedDevice = _inputDeviceOption.GetItemText((int)index);
         _audioManager?.PlayUiClick();
         _voiceManager?.SelectInputDevice(selectedDevice);
+        RefreshVoiceInputUi();
     }
 
     private void RefreshInputDeviceOptions()
@@ -756,17 +934,17 @@ public partial class SettingsModalView : Control
             var nameLbl = new Label
             {
                 Text = peer.DisplayName,
-                CustomMinimumSize = new Vector2(124, 0),
+                CustomMinimumSize = new Vector2(120, 0),
                 ClipText = true
             };
-            nameLbl.AddThemeFontSizeOverride("font_size", 13);
+            nameLbl.AddThemeFontSizeOverride("font_size", 12);
             row.AddChild(nameLbl);
 
             var volScale = _voiceManager.GetPeerVolumeScale(targetId);
             var pctLbl = new Label
             {
                 Text = $"{MathF.Round(volScale * 100f):0}%",
-                CustomMinimumSize = new Vector2(46, 0),
+                CustomMinimumSize = new Vector2(44, 0),
                 HorizontalAlignment = HorizontalAlignment.Right
             };
             pctLbl.AddThemeFontSizeOverride("font_size", 12);
@@ -792,8 +970,9 @@ public partial class SettingsModalView : Control
             {
                 Text = "음소거",
                 ButtonPressed = _voiceManager.IsPeerIndividuallyMuted(targetId),
-                CustomMinimumSize = new Vector2(92, 0)
+                CustomMinimumSize = new Vector2(88, 0)
             };
+            muteBtn.AddThemeFontSizeOverride("font_size", 12);
             muteBtn.Toggled += pressed => _voiceManager.SetPeerIndividuallyMuted(targetId, pressed);
             row.AddChild(muteBtn);
         }
@@ -880,7 +1059,7 @@ public partial class SettingsModalView : Control
 
     private void RefreshVoiceInputUi()
     {
-        if (_settings is null)
+        if (!_isBuilt || _settings is null)
         {
             return;
         }
@@ -896,17 +1075,40 @@ public partial class SettingsModalView : Control
         _vadThresholdSlider.Editable = !usePtt;
         _vadThresholdLabel.Text = $"{(int)_vadThresholdSlider.Value}%";
 
+        var micReady = !_settings.IsAutoPlayMode && _voiceManager is not null && _voiceManager.IsMicrophoneAvailable;
+        var loopbackOn = _voiceManager is not null && _voiceManager.IsLoopbackTestEnabled;
+
+        _loopbackTestButton.Disabled = !micReady;
+        _loopbackTestButton.Text = loopbackOn
+            ? "🎧 내 목소리 테스트 (코덱 루프백): ON"
+            : "🎧 내 목소리 테스트 (코덱 루프백): OFF";
+        _loopbackTestButton.Modulate = loopbackOn
+            ? new Color(0.40f, 1.0f, 0.72f, 1.0f)
+            : micReady
+                ? Colors.White
+                : new Color(0.75f, 0.80f, 0.88f, 0.70f);
+
         if (_settings.IsAutoPlayMode)
         {
             _micStatusLabel.Text = "E2E 안전 우회";
+            _micStatusLabel.AddThemeColorOverride("font_color", new Color(0.78f, 0.88f, 0.98f, 0.86f));
         }
-        else if (_voiceManager is not null && _voiceManager.IsMicrophoneAvailable)
+        else if (loopbackOn)
+        {
+            _micStatusLabel.Text = _settings.LocalMicMuted ? "음소거 중 (루프백 대기)" : "루프백 재생 중 (미송신)";
+            _micStatusLabel.AddThemeColorOverride("font_color", new Color(0.40f, 1.0f, 0.76f, 1.0f));
+        }
+        else if (micReady)
         {
             _micStatusLabel.Text = _settings.LocalMicMuted ? "음소거 중" : "마이크 연결됨";
+            _micStatusLabel.AddThemeColorOverride(
+                "font_color",
+                _settings.LocalMicMuted ? new Color(1.0f, 0.62f, 0.62f, 1.0f) : new Color(0.78f, 0.94f, 1.0f, 0.95f));
         }
         else
         {
             _micStatusLabel.Text = "마이크 없음";
+            _micStatusLabel.AddThemeColorOverride("font_color", new Color(0.95f, 0.74f, 0.50f, 0.90f));
         }
     }
 
@@ -964,6 +1166,45 @@ public partial class SettingsModalView : Control
         return $"{(string.IsNullOrWhiteSpace(addr) ? "127.0.0.1" : addr)}:{port}";
     }
 
+    private void RefreshTabButtonStyles()
+    {
+        if (!_isBuilt)
+        {
+            return;
+        }
+
+        var accent = _themeManager?.CurrentTheme?.AccentColor ?? new Color(0.42f, 0.88f, 1.0f, 1.0f);
+        var activeStyle = new StyleBoxFlat
+        {
+            BgColor = new Color(accent.R * 0.28f, accent.G * 0.34f, accent.B * 0.44f, 0.96f),
+            BorderColor = new Color(1.0f, 0.92f, 0.52f, 1.0f)
+        };
+        activeStyle.SetBorderWidthAll(2);
+        activeStyle.SetCornerRadiusAll(10);
+        activeStyle.SetContentMarginAll(6f);
+
+        var inactiveStyle = new StyleBoxFlat
+        {
+            BgColor = new Color(0.08f, 0.14f, 0.24f, 0.72f),
+            BorderColor = accent with { A = 0.40f }
+        };
+        inactiveStyle.SetBorderWidthAll(1);
+        inactiveStyle.SetCornerRadiusAll(10);
+        inactiveStyle.SetContentMarginAll(6f);
+
+        ApplyTabStyle(_audioTabButton, _activeTabIndex == TabAudioVoice, activeStyle, inactiveStyle);
+        ApplyTabStyle(_displayTabButton, _activeTabIndex == TabDisplayRoom, activeStyle, inactiveStyle);
+    }
+
+    private static void ApplyTabStyle(Button btn, bool active, StyleBoxFlat activeStyle, StyleBoxFlat inactiveStyle)
+    {
+        var style = active ? activeStyle : inactiveStyle;
+        btn.AddThemeStyleboxOverride("normal", style);
+        btn.AddThemeStyleboxOverride("hover", style);
+        btn.AddThemeStyleboxOverride("pressed", style);
+        btn.AddThemeColorOverride("font_color", active ? new Color(1.0f, 0.96f, 0.72f, 1.0f) : new Color(0.78f, 0.87f, 0.96f, 0.88f));
+    }
+
     private void HandleSessionChanged(long peerId, bool isHost)
     {
         RefreshRoomInfo();
@@ -984,6 +1225,19 @@ public partial class SettingsModalView : Control
         }
     }
 
+    private void HandleLoopbackStateChanged(bool enabled)
+    {
+        RefreshVoiceInputUi();
+    }
+
+    private void HandleVoiceConfigChanged()
+    {
+        if (Visible)
+        {
+            RefreshVoiceInputUi();
+        }
+    }
+
     private void HandleThemeChanged(ThemeData theme) => ApplyThemeStyling(theme);
 
     private void ApplyThemeStyling(ThemeData? theme)
@@ -995,7 +1249,7 @@ public partial class SettingsModalView : Control
 
         var cardStyle = new StyleBoxFlat
         {
-            BgColor = theme.PrimaryColor with { A = 0.94f },
+            BgColor = theme.PrimaryColor with { A = 0.95f },
             BorderColor = theme.AccentColor with { A = 0.95f },
             ShadowColor = new Color(0f, 0f, 0f, 0.72f),
             ShadowSize = 18,
@@ -1003,8 +1257,9 @@ public partial class SettingsModalView : Control
         };
         cardStyle.SetBorderWidthAll(3);
         cardStyle.SetCornerRadiusAll(18);
-        cardStyle.SetContentMarginAll(16f);
+        cardStyle.SetContentMarginAll(14f);
         _modalCard.AddThemeStyleboxOverride("panel", cardStyle);
         _titleLabel.AddThemeColorOverride("font_color", theme.AccentColor);
+        RefreshTabButtonStyles();
     }
 }

@@ -102,6 +102,8 @@ public partial class LobbyPanelView : VBoxContainer
         _securityBridge.OnTimerConfigUpdated += HandleTimerConfigUpdated;
         _securityBridge.OnVoiceSettingsUpdated += HandleVoiceSettingsUpdated;
         _securityBridge.OnPhaseChanged += HandlePhaseChanged;
+        _securityBridge.OnTimerUpdated += HandleTimerUpdated;
+        _securityBridge.OnLocalRoleAssigned += HandleLocalRoleAssigned;
 
         _stateMachine.OnErrorMessage += HandleErrorMessage;
         _themeManager.OnThemeChanged += HandleThemeChanged;
@@ -144,6 +146,8 @@ public partial class LobbyPanelView : VBoxContainer
             _securityBridge.OnTimerConfigUpdated -= HandleTimerConfigUpdated;
             _securityBridge.OnVoiceSettingsUpdated -= HandleVoiceSettingsUpdated;
             _securityBridge.OnPhaseChanged -= HandlePhaseChanged;
+            _securityBridge.OnTimerUpdated -= HandleTimerUpdated;
+            _securityBridge.OnLocalRoleAssigned -= HandleLocalRoleAssigned;
         }
 
         if (_stateMachine is not null)
@@ -1139,6 +1143,22 @@ public partial class LobbyPanelView : VBoxContainer
         {
             ClearError();
             RefreshConnectionButtons();
+        }
+    }
+
+    private void HandleTimerUpdated(float remainingSeconds)
+    {
+        if (Visible && _securityBridge is not null && _securityBridge.CurrentPhaseSnapshot.Phase != GamePhase.Lobby)
+        {
+            Visible = false;
+        }
+    }
+
+    private void HandleLocalRoleAssigned(ClientRoleAssignment assignment)
+    {
+        if (Visible && _securityBridge is not null && _securityBridge.CurrentPhaseSnapshot.Phase != GamePhase.Lobby)
+        {
+            Visible = false;
         }
     }
 

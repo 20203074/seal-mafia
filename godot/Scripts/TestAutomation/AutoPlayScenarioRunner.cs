@@ -621,12 +621,24 @@ public partial class AutoPlayScenarioRunner : Node
             return;
         }
 
-        // Host(Slot 0)와 Client Slot 1에서 설정 모달을 실제로 화면에 띄워 QA 프레임에 렌더링 확인
-        // 나머지 슬롯은 즉시 열기/닫기 상태 검증만 수행해 5인 바둑판에서 로비와 모달을 동시에 확인 가능하게 유지
+        // Host(Slot 0)는 탭 1(오디오·음성 + 내 목소리 테스트), Client Slot 1은 탭 2(화면·방 정보)를
+        // 화면에 나란히 노출해 S1 QA 프레임에서 두 탭을 동시에 육안 검증한다.
         var holdOpen = _config.Slot is 0 or 1;
-        _settingsModalView.Open();
-        var opened = _settingsModalView.IsOpen && _settingsModalView.HasVoiceSettingsUi;
-        await WaitSecondsAsync(holdOpen ? 1.9f : 0.15f);
+        _settingsModalView.Open(SettingsModalView.TabAudioVoice);
+        var tab0Ok = _settingsModalView.IsOpen &&
+                     _settingsModalView.HasVoiceSettingsUi &&
+                     _settingsModalView.HasTwoTabLayout &&
+                     _settingsModalView.ActiveTabIndex == SettingsModalView.TabAudioVoice;
+
+        _settingsModalView.SelectTab(SettingsModalView.TabDisplayRoom, playClick: false);
+        var tab1Ok = _settingsModalView.ActiveTabIndex == SettingsModalView.TabDisplayRoom;
+
+        if (_config.Slot == 0)
+        {
+            _settingsModalView.SelectTab(SettingsModalView.TabAudioVoice, playClick: false);
+        }
+
+        await WaitSecondsAsync(holdOpen ? 2.1f : 0.15f);
         if (!CanContinue())
         {
             return;
@@ -634,7 +646,7 @@ public partial class AutoPlayScenarioRunner : Node
 
         _settingsModalView.Close();
         var closed = !_settingsModalView.IsOpen;
-        _settingsModalCycleVerified = opened && closed;
+        _settingsModalCycleVerified = tab0Ok && tab1Ok && closed;
     }
 
     private async Task StartMatchAfterDelayAsync(float delaySeconds)

@@ -27,7 +27,7 @@ public sealed class UserSettingsStore
     public float MasterVolume { get; set; } = 0.85f;
     public float BgmVolume { get; set; } = 0.65f;
     public float SfxVolume { get; set; } = 0.80f;
-    public float VoiceVolume { get; set; } = 0.85f;
+    public float VoiceVolume { get; set; } = 1.00f;
 
     public bool MasterMuted { get; set; }
     public bool BgmMuted { get; set; }
@@ -44,10 +44,12 @@ public sealed class UserSettingsStore
     public int WindowHeight { get; set; } = 720;
 
     public bool IsAutoPlayMode { get; }
+    public bool PreserveStartupWindow { get; }
 
-    public UserSettingsStore(bool isAutoPlayMode)
+    public UserSettingsStore(bool isAutoPlayMode, bool preserveStartupWindow = false)
     {
         IsAutoPlayMode = isAutoPlayMode;
+        PreserveStartupWindow = preserveStartupWindow;
     }
 
     public void Load()
@@ -132,10 +134,10 @@ public sealed class UserSettingsStore
         AudioManagerNode.ApplyBusVolumeAndMute(AudioManagerNode.VoiceBusName, VoiceVolume, VoiceMuted);
     }
 
-    public void ApplyDisplaySettings()
+    public void ApplyDisplaySettings(bool isStartup = false)
     {
-        // --autoplay E2E 실행 시에는 CLI의 바둑판 창 배치를 절대 덮어쓰지 않는다.
-        if (IsAutoPlayMode)
+        // --autoplay E2E 실행 또는 --preserve-window 시작 시에는 CLI 창 배치를 덮어쓰지 않는다.
+        if (IsAutoPlayMode || (isStartup && PreserveStartupWindow))
         {
             return;
         }

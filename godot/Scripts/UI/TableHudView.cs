@@ -123,6 +123,7 @@ public partial class TableHudView : VBoxContainer
     private PhaseSnapshot _currentPhase = new(GamePhase.Lobby, 0, 0f);
     private float _currentPhaseMaxSeconds = 1f;
     private ClientRoleAssignment? _localAssignment;
+    private bool _roleFlipPlayedForMatch;
     private bool _hasSubmittedInPhase;
     private long? _selectedTargetInPhase;
     private long? _selectedPingTargetId;
@@ -937,6 +938,7 @@ public partial class TableHudView : VBoxContainer
     private void HandleMatchReset()
     {
         _localAssignment = null;
+        _roleFlipPlayedForMatch = false;
         _hasSubmittedInPhase = false;
         _selectedTargetInPhase = null;
         _selectedPingTargetId = null;
@@ -973,9 +975,17 @@ public partial class TableHudView : VBoxContainer
             // 페이즈 전환 즉시 직전 페이즈의 말풍선·퀵 핑 팝업을 모두 정리한다 (Night->Day, DayVote->Result 등 잔여 겹침 원천 차단)
             _popupOverlay.ClearTransientPopups();
 
+            if (snapshot.Phase != GamePhase.RoleAssign)
+            {
+                // 지연된 클라이언트가 RoleAssign→Night를 한꺼번에 수신하더라도 구 역할 카드가 밤 배너 위를 덮지 않게 즉시 정리
+                _roleFlipTween?.Kill();
+                _roleFlipOverlay.Visible = false;
+            }
+
             if (snapshot.Phase == GamePhase.Lobby ||
                 (snapshot.Phase == GamePhase.RoleAssign && snapshot.RoundNumber == 1))
             {
+                _roleFlipPlayedForMatch = false;
                 _arrowOverlay.ClearAllArrows();
                 _toastTween?.Kill();
                 _eventToastPanel.Visible = false;
@@ -1009,11 +1019,22 @@ public partial class TableHudView : VBoxContainer
         }
 
         RefreshAll();
+        TryPlayRoleAssignCardFlipIfReady();
     }
 
     private void HandleTimerUpdated(float remainingSeconds)
     {
         _currentPhase = _currentPhase with { RemainingSeconds = remainingSeconds };
+        // 방어 보강: 인게임 페이즈 스냅샷 상태에서 HUD가 숨겨져 있다면 즉시 복구
+        if (_securityBridge is not null &&
+            _securityBridge.CurrentPhaseSnapshot.Phase != GamePhase.Lobby &&
+            !Visible)
+        {
+            _currentPhase = _securityBridge.CurrentPhaseSnapshot;
+            RefreshAll();
+            return;
+        }
+
         RefreshTimer();
     }
 
@@ -1057,11 +1078,33 @@ public partial class TableHudView : VBoxContainer
     private void HandleLocalRoleAssigned(ClientRoleAssignment assignment)
     {
         _localAssignment = assignment;
+        if (_securityBridge is not null && _securityBridge.CurrentPhaseSnapshot.Phase != GamePhase.Lobby)
+        {
+            _currentPhase = _securityBridge.CurrentPhaseSnapshot;
+            if (!Visible)
+            {
+                Visible = true;
+            }
+        }
+
         RefreshRoleCard();
         RefreshSeatsInteraction();
         RefreshBottomCommunicationBar();
         RefreshVoiceControls();
-        PlayRoleAssignCardFlip(assignment.DisplayRole);
+        TryPlayRoleAssignCardFlipIfReady();
+    }
+
+    private void TryPlayRoleAssignCardFlipIfReady()
+    {
+        if (_roleFlipPlayedForMatch ||
+            _localAssignment is null ||
+            _currentPhase.Phase != GamePhase.RoleAssign)
+        {
+            return;
+        }
+
+        _roleFlipPlayedForMatch = true;
+        PlayRoleAssignCardFlip(_localAssignment.DisplayRole);
     }
 
     private void HandlePrivateNightResult(PrivateNightResult result)
