@@ -99,16 +99,20 @@ public partial class AutoPlayScenarioRunner : Node
     private NightLogView? _nightLogView;
     private SettingsModalView? _settingsModalView;
     private AudioManagerNode? _audioManager;
+    private VoiceChatManagerNode? _voiceManager;
     private ScenarioConfig _config = new();
 
     private readonly List<string> _observedPhases = new();
     private readonly List<string> _observedThemes = new();
     private readonly List<int> _observedRoleSetupTotals = new();
     private readonly List<MatchTimerPreset> _observedTimerPresets = new();
+    private readonly List<bool> _observedNightPredatorVoiceStates = new();
     private readonly HashSet<int> _observedSkinIds = new();
     private readonly List<ClientRoleAssignment> _assignedRolesHistory = new();
     private readonly List<ChatMessagePacket> _receivedChats = new();
     private readonly List<QuickPingPacket> _receivedPings = new();
+    private readonly List<(GamePhase Phase, int Round, VoiceFramePacket Packet)> _receivedVoiceFrames = new();
+    private readonly HashSet<(GamePhase Phase, long PeerId, VoiceChannelKind Channel)> _observedSpeakingRings = new();
     private readonly List<(int Round, PrivateNightResult Result)> _privateNightResults = new();
     private readonly List<(int Round, PublicNightReport Report)> _publicNightReports = new();
     private readonly List<(int Round, PublicDayVoteReport Report)> _publicDayVoteReports = new();
@@ -130,11 +134,15 @@ public partial class AutoPlayScenarioRunner : Node
     private bool _match2LogResetVerified;
     private bool _match2FeedDefaultCollapsedVerified;
     private bool _initialStandardTimerVerified;
+    private bool _initialNightPredatorVoiceOnVerified;
+    private bool _s1PreConnectSteamTabVerified;
+    private bool _s1PostConnectHeaderSplitVerified;
     private bool _settingsModalCycleVerified;
     private bool _audioBusesVerified;
     private bool _s2NightSfxSecrecyVerified = true;
     private bool _s5RealFiveMinTimerVerified;
     private bool _s5EarlyVoteSkipTriggeredVerified;
+    private bool _s5HotMicCutoffToastTriggered;
     private int _s5MaxEarlyVoteSkipCount;
     private bool _finished;
     private int _clientJoinRetries;
@@ -161,7 +169,8 @@ public partial class AutoPlayScenarioRunner : Node
         TableHudView? tableHudView = null,
         NightLogView? nightLogView = null,
         SettingsModalView? settingsModalView = null,
-        AudioManagerNode? audioManager = null)
+        AudioManagerNode? audioManager = null,
+        VoiceChatManagerNode? voiceManager = null)
     {
         _securityBridge = securityBridge;
         _stateMachine = stateMachine;
@@ -171,6 +180,7 @@ public partial class AutoPlayScenarioRunner : Node
         _nightLogView = nightLogView;
         _settingsModalView = settingsModalView;
         _audioManager = audioManager;
+        _voiceManager = voiceManager;
 
         _config = ParseArgs(OS.GetCmdlineUserArgs());
         _expectedSeedPlan = RolePresetTable.AssignRoles(
@@ -185,6 +195,10 @@ public partial class AutoPlayScenarioRunner : Node
         _audioBusesVerified = AudioManagerNode.HasRequiredAudioBuses() &&
             AudioServer.IsBusMute(AudioServer.GetBusIndex(AudioManagerNode.MasterBusName));
         _observedTimerPresets.Add(_securityBridge.CurrentTimerConfig.DetectPreset());
+        _observedNightPredatorVoiceStates.Add(_securityBridge.CurrentVoiceSettings.AllowNightPredatorVoice);
+        _initialNightPredatorVoiceOnVerified =
+            _securityBridge.CurrentVoiceSettings.AllowNightPredatorVoice &&
+            (_lobbyPanelView is null || string.Equals(_lobbyPanelView.NightPredatorVoiceStatusText, "ON", StringComparison.Ordinal));
         _initialStandardTimerVerified =
             _securityBridge.CurrentTimerConfig.DayDiscussionSeconds == MatchTimerConfig.DefaultDayDiscussionSeconds &&
             _securityBridge.CurrentTimerConfig.NightSeconds == MatchTimerConfig.DefaultNightSeconds &&
@@ -211,6 +225,9 @@ public partial class AutoPlayScenarioRunner : Node
         _securityBridge.OnPlayersUpdated += HandlePlayersUpdated;
         _securityBridge.OnRoleSetupUpdated += HandleRoleSetupUpdated;
         _securityBridge.OnTimerConfigUpdated += HandleTimerConfigUpdated;
+        _securityBridge.OnVoiceSettingsUpdated += HandleVoiceSettingsUpdated;
+        _securityBridge.OnVoiceFrameReceived += HandleVoiceFrameReceived;
+        _securityBridge.OnHotMicCutoffStarted += HandleHotMicCutoffStarted;
         _securityBridge.OnEarlyVoteSkipUpdated += HandleEarlyVoteSkipUpdated;
         _securityBridge.OnPhaseChanged += HandlePhaseChanged;
         _securityBridge.OnLocalRoleAssigned += HandleLocalRoleAssigned;
@@ -221,6 +238,11 @@ public partial class AutoPlayScenarioRunner : Node
         _securityBridge.OnChatMessageReceived += HandleChatMessageReceived;
         _securityBridge.OnQuickPingReceived += HandleQuickPingReceived;
         _themeManager.OnThemeChanged += HandleThemeChanged;
+
+        if (_voiceManager is not null)
+        {
+            _voiceManager.OnPeerSpeakingChanged += HandlePeerSpeakingChanged;
+        }
 
         GD.Print(
             $"[AutoPlay] Init scenario={_config.Scenario}, role={_config.Role}, slot={_config.Slot}, port={_config.Port}, players={_config.ExpectedPlayers}, seed={_config.EffectiveSeed}");
@@ -237,6 +259,9 @@ public partial class AutoPlayScenarioRunner : Node
             _securityBridge.OnPlayersUpdated -= HandlePlayersUpdated;
             _securityBridge.OnRoleSetupUpdated -= HandleRoleSetupUpdated;
             _securityBridge.OnTimerConfigUpdated -= HandleTimerConfigUpdated;
+            _securityBridge.OnVoiceSettingsUpdated -= HandleVoiceSettingsUpdated;
+            _securityBridge.OnVoiceFrameReceived -= HandleVoiceFrameReceived;
+            _securityBridge.OnHotMicCutoffStarted -= HandleHotMicCutoffStarted;
             _securityBridge.OnEarlyVoteSkipUpdated -= HandleEarlyVoteSkipUpdated;
             _securityBridge.OnPhaseChanged -= HandlePhaseChanged;
             _securityBridge.OnLocalRoleAssigned -= HandleLocalRoleAssigned;
@@ -246,6 +271,11 @@ public partial class AutoPlayScenarioRunner : Node
             _securityBridge.OnGameResultReceived -= HandleGameResult;
             _securityBridge.OnChatMessageReceived -= HandleChatMessageReceived;
             _securityBridge.OnQuickPingReceived -= HandleQuickPingReceived;
+        }
+
+        if (_voiceManager is not null)
+        {
+            _voiceManager.OnPeerSpeakingChanged -= HandlePeerSpeakingChanged;
         }
 
         if (_themeManager is not null)
@@ -265,6 +295,25 @@ public partial class AutoPlayScenarioRunner : Node
                 return;
             }
 
+            if (_config.Scenario == "S1_LobbyAndTheme")
+            {
+                // S1은 접속 전 화면에서 🌐 Steam 릴레이 탭 전환·안전 비활성화를 녹화 및 검증한 뒤 ENet 입장한다.
+                SignalReadyFlagOnce();
+                _ = RunWatchdogAsync(84.0f);
+
+                await WaitForFlagFileAsync("start.flag", 20.0f);
+                if (!CanContinue())
+                {
+                    return;
+                }
+
+                await RunS1PreConnectSteamTabShowcaseAsync();
+                if (!CanContinue())
+                {
+                    return;
+                }
+            }
+
             if (_config.IsHost)
             {
                 var err = _securityBridge!.CreateLocalHost(
@@ -282,11 +331,11 @@ public partial class AutoPlayScenarioRunner : Node
             }
             else
             {
-                await WaitSecondsAsync(0.25f);
+                await WaitSecondsAsync(0.28f);
                 AttemptClientJoin();
             }
 
-            // ENet 연결 완료 및 초기 로비 UI 반영 후 ready_slot_<N>.flag 생성 (녹화 시작 핸드셰이크)
+            // ENet 연결 완료 및 초기 로비 UI 반영 대기
             var waitConn = 0f;
             while (CanContinue() && !_sessionConnected && waitConn < 6.0f)
             {
@@ -297,15 +346,76 @@ public partial class AutoPlayScenarioRunner : Node
             if (CanContinue())
             {
                 await WaitProcessFramesAsync(3);
-                SignalReadyFlagOnce();
+                if (_config.Scenario == "S1_LobbyAndTheme")
+                {
+                    _s1PostConnectHeaderSplitVerified =
+                        _lobbyPanelView is not null &&
+                        !_lobbyPanelView.IsBackendSwitcherVisible &&
+                        _lobbyPanelView.IsConnectedCompactBadgeVisible &&
+                        _lobbyPanelView.ConnectedCompactBadgeText.Contains("LAN · IP", StringComparison.Ordinal);
+                }
+                else
+                {
+                    SignalReadyFlagOnce();
+                    _ = RunWatchdogAsync(84.0f);
+                }
             }
-
-            _ = RunWatchdogAsync(84.0f);
         }
         catch (Exception ex)
         {
             SignalReadyFlagOnce();
             await FailAndQuitAsync($"Startup exception: {ex}");
+        }
+    }
+
+    private async Task RunS1PreConnectSteamTabShowcaseAsync()
+    {
+        if (_lobbyPanelView is null)
+        {
+            return;
+        }
+
+        await WaitSecondsAsync(0.25f);
+        if (!CanContinue())
+        {
+            return;
+        }
+
+        // 모든 슬롯이 접속 전 🌐 Steam 릴레이 탭 전환·안내 문구·버튼 비활성화를 검증하고,
+        // 상단 2창 + 하단 좌측 1창(Slot 0, 1, 2)은 1.45초간 화면에 유지해 녹화 QA 프레임으로 남긴다.
+        _lobbyPanelView.SelectBackendModeForTest(NetworkBackendKind.SteamRelay);
+        await WaitProcessFramesAsync(2);
+        if (!CanContinue())
+        {
+            return;
+        }
+
+        _s1PreConnectSteamTabVerified =
+            _lobbyPanelView.IsBackendSwitcherVisible &&
+            _lobbyPanelView.IsSteamPanelVisible &&
+            _lobbyPanelView.AreSteamActionButtonsDisabled &&
+            _lobbyPanelView.SteamNoticeText.Contains("GodotSteam", StringComparison.Ordinal);
+
+        if (_config.Slot <= 2)
+        {
+            await WaitSecondsAsync(1.45f);
+            if (!CanContinue())
+            {
+                return;
+            }
+
+            _lobbyPanelView.SelectBackendModeForTest(NetworkBackendKind.ENetDirect);
+        }
+        else
+        {
+            await WaitSecondsAsync(0.15f);
+            if (!CanContinue())
+            {
+                return;
+            }
+
+            _lobbyPanelView.SelectBackendModeForTest(NetworkBackendKind.ENetDirect);
+            await WaitSecondsAsync(1.30f);
         }
     }
 
@@ -420,6 +530,69 @@ public partial class AutoPlayScenarioRunner : Node
         }
     }
 
+    private void HandleVoiceSettingsUpdated(VoiceRoomSettings settings)
+    {
+        if (_observedNightPredatorVoiceStates.Count == 0 ||
+            _observedNightPredatorVoiceStates[^1] != settings.AllowNightPredatorVoice)
+        {
+            _observedNightPredatorVoiceStates.Add(settings.AllowNightPredatorVoice);
+        }
+    }
+
+    private void HandleHotMicCutoffStarted()
+    {
+        _s5HotMicCutoffToastTriggered = true;
+    }
+
+    private void HandleVoiceFrameReceived(VoiceFramePacket packet)
+    {
+        var snap = _securityBridge?.CurrentPhaseSnapshot ?? new PhaseSnapshot(GamePhase.Lobby, 0, 0f);
+        _receivedVoiceFrames.Add((snap.Phase, snap.RoundNumber, packet));
+
+        if (snap.Phase is GamePhase.Night or GamePhase.DayDiscussion or GamePhase.DayVote)
+        {
+            // 음성 보안 감시 1: 시민 진영(점박이 물범 포함)은 밤에 어떤 음성도(특히 포식자 밀담) 수신 불가
+            if (packet.Channel == VoiceChannelKind.PredatorNightWhisper &&
+                (GetMyPlannedTrueRole().GetFaction() != Faction.Predator || !IsLocalPlayerAlive()))
+            {
+                _secrecyViolations.Add($"Unauthorized peer (Role={GetMyPlannedTrueRole()}, Alive={IsLocalPlayerAlive()}) received PredatorNightWhisper voice!");
+            }
+
+            // 음성 보안 감시 2: 생존자는 탈락자 관전 음성 수신 불가
+            if (packet.Channel == VoiceChannelKind.SpectatorOnly && IsLocalPlayerAlive())
+            {
+                _secrecyViolations.Add($"Alive peer (Slot {_config.Slot}) received SpectatorOnly voice!");
+            }
+
+            // 음성 보안 감시 3: 밤에 생존 시민군(Insane 포함)은 어떠한 음성 프레임도 수신 불가
+            if (snap.Phase == GamePhase.Night &&
+                IsLocalPlayerAlive() &&
+                GetMyPlannedTrueRole().GetFaction() != Faction.Predator)
+            {
+                _secrecyViolations.Add($"Alive citizen-side peer ({GetMyPlannedTrueRole()}) received night voice packet on channel {packet.Channel}!");
+            }
+        }
+    }
+
+    private void HandlePeerSpeakingChanged(long peerId, bool isSpeaking, VoiceChannelKind channel)
+    {
+        if (!isSpeaking || channel == VoiceChannelKind.Muted)
+        {
+            return;
+        }
+
+        var phase = _securityBridge?.CurrentPhaseSnapshot.Phase ?? GamePhase.Lobby;
+        _observedSpeakingRings.Add((phase, peerId, channel));
+
+        // 발화 링 보안 감시: 밤에 생존 시민·점박이 물범 화면에는 어떠한 발화 링도 표시되어서는 안 됨
+        if (phase == GamePhase.Night &&
+            IsLocalPlayerAlive() &&
+            GetMyPlannedTrueRole().GetFaction() != Faction.Predator)
+        {
+            _secrecyViolations.Add($"Alive citizen-side peer ({GetMyPlannedTrueRole()}) displayed speaking ring ({channel}) during Night!");
+        }
+    }
+
     private void HandlePlayersUpdated(IReadOnlyList<LobbyPlayerInfo> players)
     {
         if (!CanContinue() || _securityBridge is null)
@@ -487,15 +660,17 @@ public partial class AutoPlayScenarioRunner : Node
         _securityBridge.RequestSendChatMessage("북극 유빙 마을 로비에 오신 걸 환영합니다!");
         _securityBridge.RequestSetSkin(7); // Host가 고등어 모자 스킨으로 변경 시연
 
-        // 2) Host 경기 시간 프리셋 전환(표준 5:00/2:00 -> 빠름 1:30/0:45 -> 표준) + ⚙ 설정 모달 열기/닫기 시연
+        // 2) Host 경기 시간 프리셋 전환 + 야간 포식자 음성 밀담 토글(ON -> OFF -> ON) + ⚙ 설정 모달 열기/닫기 시연
         await WaitSecondsAsync(1.2f);
         if (!CanContinue()) return;
         _stateMachine.HostApplyTimerPreset(MatchTimerPreset.Fast);
+        _stateMachine.HostSetAllowNightPredatorVoice(false);
         await RunS1SettingsModalCheckAsync();
 
         await WaitSecondsAsync(0.6f);
         if (!CanContinue()) return;
         _stateMachine.HostApplyTimerPreset(MatchTimerPreset.Standard);
+        _stateMachine.HostSetAllowNightPredatorVoice(true);
 
         // 3) 방장 커스텀 역할 수량 조정 (+1 -> 무효 상태 확인 -> 기본 프리셋 복원)
         await WaitSecondsAsync(1.1f);
@@ -528,12 +703,24 @@ public partial class AutoPlayScenarioRunner : Node
             return;
         }
 
-        // Host(Slot 0)와 Client Slot 1에서 설정 모달을 실제로 화면에 띄워 QA 프레임에 렌더링 확인
-        // 나머지 슬롯은 즉시 열기/닫기 상태 검증만 수행해 5인 바둑판에서 로비와 모달을 동시에 확인 가능하게 유지
+        // Host(Slot 0)는 탭 1(오디오·음성 + 내 목소리 테스트), Client Slot 1은 탭 2(화면·방 정보)를
+        // 화면에 나란히 노출해 S1 QA 프레임에서 두 탭을 동시에 육안 검증한다.
         var holdOpen = _config.Slot is 0 or 1;
-        _settingsModalView.Open();
-        var opened = _settingsModalView.IsOpen;
-        await WaitSecondsAsync(holdOpen ? 1.8f : 0.15f);
+        _settingsModalView.Open(SettingsModalView.TabAudioVoice);
+        var tab0Ok = _settingsModalView.IsOpen &&
+                     _settingsModalView.HasVoiceSettingsUi &&
+                     _settingsModalView.HasTwoTabLayout &&
+                     _settingsModalView.ActiveTabIndex == SettingsModalView.TabAudioVoice;
+
+        _settingsModalView.SelectTab(SettingsModalView.TabDisplayRoom, playClick: false);
+        var tab1Ok = _settingsModalView.ActiveTabIndex == SettingsModalView.TabDisplayRoom;
+
+        if (_config.Slot == 0)
+        {
+            _settingsModalView.SelectTab(SettingsModalView.TabAudioVoice, playClick: false);
+        }
+
+        await WaitSecondsAsync(holdOpen ? 2.1f : 0.15f);
         if (!CanContinue())
         {
             return;
@@ -541,7 +728,7 @@ public partial class AutoPlayScenarioRunner : Node
 
         _settingsModalView.Close();
         var closed = !_settingsModalView.IsOpen;
-        _settingsModalCycleVerified = opened && closed;
+        _settingsModalCycleVerified = tab0Ok && tab1Ok && closed;
     }
 
     private async Task StartMatchAfterDelayAsync(float delaySeconds)
@@ -833,7 +1020,7 @@ public partial class AutoPlayScenarioRunner : Node
 
     private async Task SubmitS4Round1NightActionAsync()
     {
-        // 포식자 진영(Mafia + Blocker) 밤 밀담 먼저 교환 -> 이후 밤 행동 제출
+        // 포식자 진영(Mafia + Blocker) 밤 밀담 채팅 + 합성 음성 밀담 주입 -> 이후 밤 행동 제출
         var myTrueRole = GetMyPlannedTrueRole();
         if (myTrueRole == RoleId.Mafia)
         {
@@ -841,6 +1028,7 @@ public partial class AutoPlayScenarioRunner : Node
             if (CanContinue() && _securityBridge?.CurrentPhaseSnapshot.Phase == GamePhase.Night)
             {
                 _securityBridge.RequestSendChatMessage("레오파드! 하프 물범 막아줘!");
+                _ = SendSyntheticVoiceBurstAsync(frames: 8, intervalSeconds: 0.14f, toneHz: 392f);
             }
         }
         else if (myTrueRole == RoleId.Blocker)
@@ -852,7 +1040,7 @@ public partial class AutoPlayScenarioRunner : Node
             }
         }
 
-        await WaitSecondsAsync(2.15f + _config.Slot * 0.14f);
+        await WaitSecondsAsync(2.35f + _config.Slot * 0.14f);
         if (!CanContinue() || _securityBridge is null || _securityBridge.CurrentPhaseSnapshot.Phase != GamePhase.Night)
         {
             return;
@@ -899,8 +1087,9 @@ public partial class AutoPlayScenarioRunner : Node
 
         if (myRole == RoleId.Citizen && !IsLocalPlayerAlive())
         {
-            // 탈락한 시민: [관전] 채팅 송신 + 금지된 추리 핑 시도(차단되어야 함) + 허용 리액션 박수 송신
+            // 탈락한 시민: [관전] 채팅 + 탈락자 합성 음성(생존자에겐 절대 전달되지 않아야 함) + 금지된 추리 핑 + 허용 리액션 박수
             _securityBridge.RequestSendChatMessage("헉 첫날 탈락! 관전 채널 테스트");
+            _ = SendSyntheticVoiceBurstAsync(frames: 5, intervalSeconds: 0.12f, toneHz: 523f);
             _securityBridge.RequestSendQuickPing(QuickPingType.Suspect, mafiaPeerId);
             _securityBridge.RequestSendQuickPing(QuickPingType.Clap, mafiaPeerId);
         }
@@ -991,30 +1180,48 @@ public partial class AutoPlayScenarioRunner : Node
             _s5RealFiveMinTimerVerified = true;
         }
 
-        // 중앙 배너(1.5초)가 페이드아웃된 뒤 토론 말풍선·의심 붉은 화살표 + '투표 바로 시작' 조기 투표 흐름 연출
-        await WaitSecondsAsync(1.65f);
+        var myRole = GetMyPlannedTrueRole();
+        var mafiaPeerId = GetPeerIdForPlannedRole(RoleId.Mafia);
+
+        // 밤->낮 직후 1.0초 Hot-Mic 오발 보호 구간 검증 (0.25초 시점 송신 시도는 차단되어야 함)
+        if (round == 1 && myRole == RoleId.Police)
+        {
+            await WaitSecondsAsync(0.25f);
+            if (CanContinue() && _securityBridge?.CurrentPhaseSnapshot.Phase == GamePhase.DayDiscussion)
+            {
+                _voiceManager?.InjectSyntheticVoiceFrameForAutoPlay(toneHz: 600f);
+            }
+
+            await WaitSecondsAsync(1.40f);
+        }
+        else
+        {
+            // 중앙 배너(1.5초)가 페이드아웃된 뒤 토론 말풍선·의심 붉은 화살표 + 시안 발화 링 + 조기 투표 연출
+            await WaitSecondsAsync(1.65f);
+        }
+
         if (!CanContinue() || _securityBridge is null)
         {
             return;
         }
 
-        var myRole = GetMyPlannedTrueRole();
-        var mafiaPeerId = GetPeerIdForPlannedRole(RoleId.Mafia);
         if (round == 1 && myRole == RoleId.Police)
         {
             _securityBridge.RequestSendChatMessage("범고래 의심됩니다! 바로 투표합시다!");
             _securityBridge.RequestSendQuickPing(QuickPingType.Suspect, mafiaPeerId);
+            _ = SendSyntheticVoiceBurstAsync(frames: 8, intervalSeconds: 0.14f, toneHz: 440f);
         }
         else if (round == 2 && myRole == RoleId.Doctor)
         {
             _securityBridge.RequestSendChatMessage("동률이었으니 이번엔 범고래로 모읍시다!");
             _securityBridge.RequestSendQuickPing(QuickPingType.Agree, mafiaPeerId);
+            _ = SendSyntheticVoiceBurstAsync(frames: 6, intervalSeconds: 0.14f, toneHz: 494f);
         }
 
         // 생존자 5명 중 과반(3명: Slot 0, 1, 2)이 순차적으로 '투표 바로 시작'에 동의해 5분 토론을 즉시 DayVote로 전환
         if (_config.Slot is 0 or 1 or 2)
         {
-            await WaitSecondsAsync(0.55f + _config.Slot * 0.55f);
+            await WaitSecondsAsync(0.75f + _config.Slot * 0.55f);
             if (CanContinue() &&
                 _securityBridge.CurrentPhaseSnapshot.Phase == GamePhase.DayDiscussion &&
                 IsLocalPlayerAlive())
@@ -1247,6 +1454,7 @@ public partial class AutoPlayScenarioRunner : Node
                 var msg = myTrueRole == RoleId.Citizen ? "관전방 합류 환영합니다 ㅠㅠ" : "억울하게 처형됐어요 ㅋㅋ";
                 _securityBridge.RequestSendChatMessage(msg);
                 _securityBridge.RequestSendQuickPing(QuickPingType.Laugh);
+                _ = SendSyntheticVoiceBurstAsync(frames: 5, intervalSeconds: 0.12f, toneHz: myTrueRole == RoleId.Citizen ? 440f : 554f);
             }
 
             return;
@@ -1490,9 +1698,19 @@ public partial class AutoPlayScenarioRunner : Node
         {
             case "S1_LobbyAndTheme":
                 AssertCheck(_peakLobbyPlayerCount >= 5, "로비 5인 접속 동기화");
+                AssertCheck(
+                    _securityBridge is not null &&
+                    !_securityBridge.IsSteamAvailable &&
+                    _securityBridge.SelectedBackendKind == NetworkBackendKind.ENetDirect &&
+                    (_lobbyPanelView is null || _lobbyPanelView.HasDualTransportUi),
+                    "듀얼 전송 UI 렌더링 및 --autoplay/미설치 환경 ENet 자동 폴백 확인");
+                AssertCheck(_s1PreConnectSteamTabVerified, "접속 전 🌐 Steam 릴레이 탭 전환·안내 문구·버튼 안전 비활성화 확인");
+                AssertCheck(_s1PostConnectHeaderSplitVerified, "방 입장 후 상단 모드 전환 바 숨김 및 콤팩트 🔌 LAN · IP 배지 표시 확인");
                 AssertCheck(_initialStandardTimerVerified, "로비 초기 실전 기본 타이머 '표준 (낮 5:00 / 밤 2:00)' 표시 확인");
+                AssertCheck(_initialNightPredatorVoiceOnVerified, "로비 '야간 포식자 음성 밀담: ON' 기본값 표시 확인");
                 AssertCheck(HasCompletedS1TimerCycle(), "Host 경기 시간 프리셋 변경(표준 → 빠름 → 표준) 전체 동기화");
-                AssertCheck(_settingsModalCycleVerified, "⚙ 설정 모달 열기/닫기 정상 동작 확인");
+                AssertCheck(HasCompletedS1VoiceToggleCycle(), "Host '야간 포식자 음성 밀담' 토글(ON → OFF → ON) 전체 동기화");
+                AssertCheck(_settingsModalCycleVerified, "⚙ 설정 모달(Voice 볼륨·PTT/VAD·장치·게이지) 열기/닫기 정상 동작 확인");
                 AssertCheck(_observedSkinIds.Count >= 5, "물범 스킨 5종 이상 실시간 동기화(고등어 모자 포함)");
                 AssertCheck(_observedRoleSetupTotals.Contains(6) && _observedRoleSetupTotals.Contains(5),
                     "방장 커스텀 역할 수량 가감(6명) 및 기본 프리셋(5명) 동기화");
@@ -1592,15 +1810,30 @@ public partial class AutoPlayScenarioRunner : Node
                     "탈락자 추리 핑(의심!) 송신 차단");
 
                 var s4Role = GetMyPlannedTrueRole();
+                var s4MafiaId = GetPeerIdForPlannedRole(RoleId.Mafia);
                 if (s4Role is RoleId.Mafia or RoleId.Blocker)
                 {
                     AssertCheck(_receivedChats.Count(c => c.Channel == ChatChannel.PredatorNight) >= 2,
                         "밤 [포식자 밀담] 범고래·레오파드 물범 2인 양방향 수신");
+                    if (s4Role == RoleId.Blocker)
+                    {
+                        var receivedPredatorVoice = _receivedVoiceFrames.Any(v =>
+                            v.Phase == GamePhase.Night &&
+                            v.Packet.SenderPeerId == s4MafiaId &&
+                            v.Packet.Channel == VoiceChannelKind.PredatorNightWhisper);
+                        var sawRedRing = _observedSpeakingRings.Contains((GamePhase.Night, s4MafiaId, VoiceChannelKind.PredatorNightWhisper));
+                        AssertCheck(receivedPredatorVoice && sawRedRing,
+                            "밤 포식자(Blocker) 창에서 범고래 야간 음성 밀담 수신 및 붉은 발화 링 표시 확인");
+                    }
                 }
                 else
                 {
                     AssertCheck(!_receivedChats.Any(c => c.Channel == ChatChannel.PredatorNight),
                         "밤 [포식자 밀담] 시민·점박이 물범 비노출 확인");
+                    var nightVoiceLeaks = _receivedVoiceFrames.Count(v => v.Phase == GamePhase.Night);
+                    var nightRingLeaks = _observedSpeakingRings.Count(r => r.Phase == GamePhase.Night);
+                    AssertCheck(nightVoiceLeaks == 0 && nightRingLeaks == 0,
+                        "밤 시민·점박이 물범 창에서 포식자 음성 수신 0건 및 발화 링 0건 격리 확인");
                 }
 
                 if (s4Role == RoleId.Citizen)
@@ -1612,6 +1845,8 @@ public partial class AutoPlayScenarioRunner : Node
                 {
                     AssertCheck(!_receivedChats.Any(c => c.Channel == ChatChannel.Spectator),
                         "생존자에게 탈락자 [관전] 채팅 비노출 격리 확인");
+                    AssertCheck(!_receivedVoiceFrames.Any(v => v.Packet.Channel == VoiceChannelKind.SpectatorOnly),
+                        "생존자에게 탈락자 [관전] 음성 수신 0건 격리 확인");
                 }
 
                 if (s4Role == RoleId.Doctor)
@@ -1638,7 +1873,20 @@ public partial class AutoPlayScenarioRunner : Node
 
             case "S5_DayVoteTieAndCitizenWin":
                 var s5MafiaId = GetPeerIdForPlannedRole(RoleId.Mafia);
+                var s5PoliceId = GetPeerIdForPlannedRole(RoleId.Police);
+                var s5Role = GetMyPlannedTrueRole();
                 AssertCheck(_s5RealFiveMinTimerVerified, "낮 토론 실전 05:00(MM:SS) 타이머 표시 확인");
+                AssertCheck(_s5HotMicCutoffToastTriggered, "밤→낮 전환 시 Hot-Mic 1초 보호 트리거 확인");
+                if (s5Role != RoleId.Police)
+                {
+                    var gotDayPublicVoice = _receivedVoiceFrames.Any(v =>
+                        v.Phase == GamePhase.DayDiscussion &&
+                        v.Packet.SenderPeerId == s5PoliceId &&
+                        v.Packet.Channel == VoiceChannelKind.Public);
+                    var sawCyanRing = _observedSpeakingRings.Contains((GamePhase.DayDiscussion, s5PoliceId, VoiceChannelKind.Public));
+                    AssertCheck(gotDayPublicVoice && sawCyanRing,
+                        "낮 생존자(Police) Public 음성 수신 및 시안 발화 링 표시 확인");
+                }
                 AssertCheck(_s5EarlyVoteSkipTriggeredVerified && _s5MaxEarlyVoteSkipCount >= 3,
                     "낮 토론 생존자 과반(3/3) '투표 바로 시작' 동의로 즉시 DayVote 전환 확인");
                 AssertCheck(_publicDayVoteReports.Count >= 2 && _publicDayVoteReports[0].Report.IsTie,
@@ -1658,11 +1906,15 @@ public partial class AutoPlayScenarioRunner : Node
                 {
                     AssertCheck(_receivedChats.Count(c => c.Channel == ChatChannel.Spectator) >= 2,
                         "탈락자 2인(시민·의사) 간 [관전] 채널 양방향 통신 확인");
+                    AssertCheck(_receivedVoiceFrames.Any(v => v.Packet.Channel == VoiceChannelKind.SpectatorOnly),
+                        "탈락자 2인(시민·의사) 간 [관전] 음성 채널 양방향 수신 확인");
                 }
                 else
                 {
                     AssertCheck(!_receivedChats.Any(c => c.Channel == ChatChannel.Spectator),
                         "생존자에게 2인 [관전] 채팅 비노출 격리 확인");
+                    AssertCheck(!_receivedVoiceFrames.Any(v => v.Packet.Channel == VoiceChannelKind.SpectatorOnly),
+                        "생존자에게 2인 [관전] 음성 수신 0건 격리 확인");
                 }
 
                 AssertCheck(
@@ -1738,6 +1990,47 @@ public partial class AutoPlayScenarioRunner : Node
         }
 
         return false;
+    }
+
+    private bool HasCompletedS1VoiceToggleCycle()
+    {
+        var offIdx = _observedNightPredatorVoiceStates.IndexOf(false);
+        if (offIdx < 0)
+        {
+            return false;
+        }
+
+        for (var i = offIdx + 1; i < _observedNightPredatorVoiceStates.Count; i++)
+        {
+            if (_observedNightPredatorVoiceStates[i])
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private async Task SendSyntheticVoiceBurstAsync(int frames, float intervalSeconds, float toneHz)
+    {
+        if (_voiceManager is null)
+        {
+            return;
+        }
+
+        for (var i = 0; i < frames; i++)
+        {
+            if (!CanContinue())
+            {
+                return;
+            }
+
+            _voiceManager.InjectSyntheticVoiceFrameForAutoPlay(toneHz);
+            if (i < frames - 1)
+            {
+                await WaitSecondsAsync(intervalSeconds);
+            }
+        }
     }
 
     private List<LobbyPlayerInfo> GetSortedPublicPlayers() =>

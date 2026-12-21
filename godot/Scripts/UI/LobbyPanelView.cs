@@ -39,11 +39,59 @@ public partial class LobbyPanelView : VBoxContainer
     private int _unreadFeedCount;
     private LineEdit _nicknameEdit = null!;
     private Button _applyNameButton = null!;
+
+    // 듀얼 전송 모드(Steam 릴레이 ↔ ENet 직접 연결) — 접속 전/후 UI 분리
+    private HBoxContainer _backendModeRow = null!;
+    private Button _backendSteamButton = null!;
+    private Button _backendEnetButton = null!;
+    private Label _backendStatusLabel = null!;
+    private HBoxContainer _enetControlsBox = null!;
+    private HBoxContainer _steamControlsBox = null!;
+    private OptionButton _steamVisibilityOption = null!;
+    private Button _steamHostButton = null!;
+    private LineEdit _steamRoomCodeEdit = null!;
+    private Button _steamJoinCodeButton = null!;
+    private Button _steamRefreshLobbiesButton = null!;
+    private PanelContainer _steamSubBarPanel = null!;
+    private Label _steamSubBarInfoLabel = null!;
+    private VBoxContainer _steamPublicLobbyListBox = null!;
+
+    // 방 입장 후 콤팩트 상태 바 (모드 전환 바·접속 폼을 숨기고 최소 공간만 점유)
+    private HBoxContainer _connectedControlsBox = null!;
+    private PanelContainer _connectedBadgePanel = null!;
+    private StyleBoxFlat _connectedBadgeStyle = null!;
+    private Label _connectedBadgeLabel = null!;
+    private Button _connectedCopyCodeButton = null!;
+    private Button _connectedInviteFriendsButton = null!;
+
+    private NetworkBackendKind _selectedUiBackend = NetworkBackendKind.ENetDirect;
+
     private LineEdit _addressEdit = null!;
     private LineEdit _portEdit = null!;
     private Button _hostButton = null!;
     private Button _joinButton = null!;
     private Button _disconnectButton = null!;
+
+    public NetworkBackendKind SelectedUiBackend => _selectedUiBackend;
+    public bool HasDualTransportUi =>
+        _isUiBuilt &&
+        _backendSteamButton is not null &&
+        _backendEnetButton is not null &&
+        _steamRoomCodeEdit is not null;
+
+    public bool IsBackendSwitcherVisible => _isUiBuilt && _backendModeRow.Visible;
+    public bool IsSteamPanelVisible => _isUiBuilt && _steamControlsBox.Visible && _steamSubBarPanel.Visible;
+    public bool AreSteamActionButtonsDisabled =>
+        _isUiBuilt &&
+        _steamHostButton.Disabled &&
+        _steamJoinCodeButton.Disabled &&
+        _steamRefreshLobbiesButton.Disabled;
+    public string SteamNoticeText => _steamSubBarInfoLabel?.Text ?? string.Empty;
+    public bool IsConnectedCompactBadgeVisible => _isUiBuilt && _connectedControlsBox.Visible;
+    public string ConnectedCompactBadgeText => _connectedBadgeLabel?.Text ?? string.Empty;
+
+    public void SelectBackendModeForTest(NetworkBackendKind backend) =>
+        OnSelectBackendPressed(backend);
 
     // 좌측: 테마 카드 + 경기 시간 설정 + 역할 커스텀
     private VBoxContainer _themeCardsContainer = null!;
@@ -56,11 +104,13 @@ public partial class LobbyPanelView : VBoxContainer
     private Button _nightMinusButton = null!;
     private Label _nightValueLabel = null!;
     private Button _nightPlusButton = null!;
+    private Button _nightPredatorVoiceButton = null!;
     private Label _roleSetupStatusLabel = null!;
     private Button _resetPresetButton = null!;
     private readonly Dictionary<RoleId, (TextureRect Icon, Label NameLabel, Label CountLabel, Button MinusBtn, Button PlusBtn)> _roleSetupRows = new();
 
     public string DisplayedTimerSummaryText => _timerSummaryLabel?.Text ?? string.Empty;
+    public string NightPredatorVoiceStatusText => _nightPredatorVoiceButton?.Text ?? string.Empty;
 
     // 중앙: 유빙/플로트 받침 위 물범 대형 미리보기 + 8종 선택 그리드
     private TextureRect _previewPedestalRect = null!;
@@ -95,20 +145,29 @@ public partial class LobbyPanelView : VBoxContainer
         _securityBridge.OnSessionStarted += HandleSessionStarted;
         _securityBridge.OnSessionDisconnected += HandleSessionDisconnected;
         _securityBridge.OnConnectionFailed += HandleConnectionFailed;
+        _securityBridge.OnTransportSnapshotChanged += HandleTransportSnapshotChanged;
+        _securityBridge.OnPublicLobbiesUpdated += HandlePublicLobbiesUpdated;
+        _securityBridge.OnTransportStatusMessage += HandleTransportStatusMessage;
         _securityBridge.OnPlayersUpdated += HandlePlayersUpdated;
         _securityBridge.OnRoleSetupUpdated += HandleRoleSetupUpdated;
         _securityBridge.OnTimerConfigUpdated += HandleTimerConfigUpdated;
+        _securityBridge.OnVoiceSettingsUpdated += HandleVoiceSettingsUpdated;
         _securityBridge.OnPhaseChanged += HandlePhaseChanged;
+        _securityBridge.OnTimerUpdated += HandleTimerUpdated;
+        _securityBridge.OnLocalRoleAssigned += HandleLocalRoleAssigned;
 
         _stateMachine.OnErrorMessage += HandleErrorMessage;
         _themeManager.OnThemeChanged += HandleThemeChanged;
 
+        _selectedUiBackend = _securityBridge.SelectedBackendKind;
+        ApplyDefaultSteamPersonaNicknameIfEmpty();
         BuildThemeCards();
         RefreshSkinPreview(_selectedSkinId);
         RefreshConnectionButtons();
         RefreshPlayerList(_securityBridge.PublicPlayers.Values);
         RefreshRoleSetupRows(_securityBridge.CurrentRoleSetup);
         RefreshTimerConfigUi(_securityBridge.CurrentTimerConfig);
+        RefreshVoiceSettingsUi(_securityBridge.CurrentVoiceSettings);
         RefreshFeedToggleButton();
         ApplyThemeColors(_themeManager.CurrentTheme);
         Visible = _securityBridge.CurrentPhaseSnapshot.Phase == GamePhase.Lobby;
@@ -135,10 +194,16 @@ public partial class LobbyPanelView : VBoxContainer
             _securityBridge.OnSessionStarted -= HandleSessionStarted;
             _securityBridge.OnSessionDisconnected -= HandleSessionDisconnected;
             _securityBridge.OnConnectionFailed -= HandleConnectionFailed;
+            _securityBridge.OnTransportSnapshotChanged -= HandleTransportSnapshotChanged;
+            _securityBridge.OnPublicLobbiesUpdated -= HandlePublicLobbiesUpdated;
+            _securityBridge.OnTransportStatusMessage -= HandleTransportStatusMessage;
             _securityBridge.OnPlayersUpdated -= HandlePlayersUpdated;
             _securityBridge.OnRoleSetupUpdated -= HandleRoleSetupUpdated;
             _securityBridge.OnTimerConfigUpdated -= HandleTimerConfigUpdated;
+            _securityBridge.OnVoiceSettingsUpdated -= HandleVoiceSettingsUpdated;
             _securityBridge.OnPhaseChanged -= HandlePhaseChanged;
+            _securityBridge.OnTimerUpdated -= HandleTimerUpdated;
+            _securityBridge.OnLocalRoleAssigned -= HandleLocalRoleAssigned;
         }
 
         if (_stateMachine is not null)
@@ -217,6 +282,43 @@ public partial class LobbyPanelView : VBoxContainer
         _settingsButton.Pressed += () => OnToggleSettingsRequested?.Invoke();
         titleRow.AddChild(_settingsButton);
 
+        // 연결 방식 전환 바 (접속 전 화면 전용 — 방 입장 후 자동 숨김)
+        _backendModeRow = new HBoxContainer { Name = "BackendModeRow" };
+        _backendModeRow.AddThemeConstantOverride("separation", 6);
+        topVBox.AddChild(_backendModeRow);
+
+        _backendSteamButton = new Button
+        {
+            Name = "BackendSteamButton",
+            Text = "🌐 Steam 릴레이",
+            CustomMinimumSize = new Vector2(138, 28)
+        };
+        _backendSteamButton.AddThemeFontSizeOverride("font_size", 12);
+        _backendSteamButton.Pressed += () => OnSelectBackendPressed(NetworkBackendKind.SteamRelay);
+        _backendModeRow.AddChild(_backendSteamButton);
+
+        _backendEnetButton = new Button
+        {
+            Name = "BackendENetButton",
+            Text = "🔌 직접 연결 (LAN · IP)",
+            CustomMinimumSize = new Vector2(168, 28)
+        };
+        _backendEnetButton.AddThemeFontSizeOverride("font_size", 12);
+        _backendEnetButton.Pressed += () => OnSelectBackendPressed(NetworkBackendKind.ENetDirect);
+        _backendModeRow.AddChild(_backendEnetButton);
+
+        _backendStatusLabel = new Label
+        {
+            Name = "BackendStatusLabel",
+            Text = "직접 연결 활성",
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            ClipText = true,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        _backendStatusLabel.AddThemeFontSizeOverride("font_size", 12);
+        _backendStatusLabel.AddThemeColorOverride("font_color", new Color(0.84f, 0.94f, 1.0f, 0.95f));
+        _backendModeRow.AddChild(_backendStatusLabel);
+
         var connRow = new HBoxContainer { Name = "ConnectionRow" };
         connRow.AddThemeConstantOverride("separation", 6);
         topVBox.AddChild(connRow);
@@ -225,7 +327,7 @@ public partial class LobbyPanelView : VBoxContainer
         {
             Name = "NicknameEdit",
             PlaceholderText = "닉네임 입력",
-            CustomMinimumSize = new Vector2(140, 0),
+            CustomMinimumSize = new Vector2(110, 0),
             SizeFlagsHorizontal = SizeFlags.ExpandFill
         };
         connRow.AddChild(_nicknameEdit);
@@ -239,21 +341,26 @@ public partial class LobbyPanelView : VBoxContainer
         _applyNameButton.Pressed += OnApplyNamePressed;
         connRow.AddChild(_applyNameButton);
 
+        // 모드 A: 접속 전 ENet 직접 연결 컨트롤 (LAN / IP)
+        _enetControlsBox = new HBoxContainer { Name = "ENetConnectionControls" };
+        _enetControlsBox.AddThemeConstantOverride("separation", 6);
+        connRow.AddChild(_enetControlsBox);
+
         _addressEdit = new LineEdit
         {
             Name = "AddressEdit",
             Text = "127.0.0.1",
-            CustomMinimumSize = new Vector2(115, 0)
+            CustomMinimumSize = new Vector2(112, 0)
         };
-        connRow.AddChild(_addressEdit);
+        _enetControlsBox.AddChild(_addressEdit);
 
         _portEdit = new LineEdit
         {
             Name = "PortEdit",
             Text = "7777",
-            CustomMinimumSize = new Vector2(68, 0)
+            CustomMinimumSize = new Vector2(64, 0)
         };
-        connRow.AddChild(_portEdit);
+        _enetControlsBox.AddChild(_portEdit);
 
         _hostButton = new Button
         {
@@ -261,7 +368,7 @@ public partial class LobbyPanelView : VBoxContainer
             Text = "방 만들기"
         };
         _hostButton.Pressed += OnHostPressed;
-        connRow.AddChild(_hostButton);
+        _enetControlsBox.AddChild(_hostButton);
 
         _joinButton = new Button
         {
@@ -269,7 +376,115 @@ public partial class LobbyPanelView : VBoxContainer
             Text = "방 참가"
         };
         _joinButton.Pressed += OnJoinPressed;
-        connRow.AddChild(_joinButton);
+        _enetControlsBox.AddChild(_joinButton);
+
+        // 모드 B: 접속 전 Steam 릴레이 컨트롤 (공개 범위 + 6자리 방 코드 + 공개 로비)
+        _steamControlsBox = new HBoxContainer
+        {
+            Name = "SteamConnectionControls",
+            Visible = false
+        };
+        _steamControlsBox.AddThemeConstantOverride("separation", 6);
+        connRow.AddChild(_steamControlsBox);
+
+        _steamVisibilityOption = new OptionButton
+        {
+            Name = "SteamVisibilityOption",
+            CustomMinimumSize = new Vector2(106, 0)
+        };
+        _steamVisibilityOption.AddItem("비공개 코드", (int)RoomVisibility.CodeOnly);
+        _steamVisibilityOption.AddItem("친구만", (int)RoomVisibility.FriendsOnly);
+        _steamVisibilityOption.AddItem("공개 로비", (int)RoomVisibility.Public);
+        _steamVisibilityOption.Select(0);
+        _steamControlsBox.AddChild(_steamVisibilityOption);
+
+        _steamHostButton = new Button
+        {
+            Name = "SteamHostButton",
+            Text = "Steam 방 만들기"
+        };
+        _steamHostButton.Pressed += OnSteamHostPressed;
+        _steamControlsBox.AddChild(_steamHostButton);
+
+        _steamRoomCodeEdit = new LineEdit
+        {
+            Name = "SteamRoomCodeEdit",
+            PlaceholderText = "6자리 코드",
+            MaxLength = 9,
+            CustomMinimumSize = new Vector2(106, 0)
+        };
+        _steamControlsBox.AddChild(_steamRoomCodeEdit);
+
+        _steamJoinCodeButton = new Button
+        {
+            Name = "SteamJoinCodeButton",
+            Text = "코드 참가"
+        };
+        _steamJoinCodeButton.Pressed += OnSteamJoinByCodePressed;
+        _steamControlsBox.AddChild(_steamJoinCodeButton);
+
+        _steamRefreshLobbiesButton = new Button
+        {
+            Name = "SteamRefreshLobbiesButton",
+            Text = "공개 방 새로고침"
+        };
+        _steamRefreshLobbiesButton.Pressed += OnSteamRefreshPublicLobbiesPressed;
+        _steamControlsBox.AddChild(_steamRefreshLobbiesButton);
+
+        // 방 입장 후 콤팩트 연결 상태 바 (ENet: 🔌 LAN · IP + 나가기 / Steam: 🌐 Steam · XXX-XXX + 복사 + 초대 + 나가기)
+        _connectedControlsBox = new HBoxContainer
+        {
+            Name = "ConnectedRoomControlsBox",
+            Visible = false
+        };
+        _connectedControlsBox.AddThemeConstantOverride("separation", 6);
+        connRow.AddChild(_connectedControlsBox);
+
+        _connectedBadgeStyle = new StyleBoxFlat
+        {
+            BgColor = new Color(0.08f, 0.24f, 0.38f, 0.92f),
+            BorderColor = new Color(0.45f, 0.90f, 1.0f, 0.90f)
+        };
+        _connectedBadgeStyle.SetBorderWidthAll(2);
+        _connectedBadgeStyle.SetCornerRadiusAll(10);
+        _connectedBadgeStyle.SetContentMarginAll(5f);
+
+        _connectedBadgePanel = new PanelContainer
+        {
+            Name = "ConnectedRoomBadgePanel"
+        };
+        _connectedBadgePanel.AddThemeStyleboxOverride("panel", _connectedBadgeStyle);
+        _connectedControlsBox.AddChild(_connectedBadgePanel);
+
+        _connectedBadgeLabel = new Label
+        {
+            Name = "ConnectedRoomBadgeLabel",
+            Text = "🔌 LAN · IP",
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        _connectedBadgeLabel.AddThemeFontSizeOverride("font_size", 13);
+        _connectedBadgeLabel.AddThemeColorOverride("font_color", new Color(0.95f, 0.99f, 1.0f, 1.0f));
+        _connectedBadgePanel.AddChild(_connectedBadgeLabel);
+
+        _connectedCopyCodeButton = new Button
+        {
+            Name = "ConnectedCopyCodeButton",
+            Text = "📋 코드 복사",
+            Visible = false
+        };
+        _connectedCopyCodeButton.AddThemeFontSizeOverride("font_size", 12);
+        _connectedCopyCodeButton.Pressed += OnSteamCopyRoomCodePressed;
+        _connectedControlsBox.AddChild(_connectedCopyCodeButton);
+
+        _connectedInviteFriendsButton = new Button
+        {
+            Name = "ConnectedInviteFriendsButton",
+            Text = "👥 친구 초대",
+            Visible = false
+        };
+        _connectedInviteFriendsButton.AddThemeFontSizeOverride("font_size", 12);
+        _connectedInviteFriendsButton.Pressed += OnSteamInviteFriendsPressed;
+        _connectedControlsBox.AddChild(_connectedInviteFriendsButton);
 
         _disconnectButton = new Button
         {
@@ -278,7 +493,47 @@ public partial class LobbyPanelView : VBoxContainer
             Disabled = true
         };
         _disconnectButton.Pressed += OnDisconnectPressed;
-        connRow.AddChild(_disconnectButton);
+        _connectedControlsBox.AddChild(_disconnectButton);
+
+        // 접속 전 Steam 탭 선택 시에만 표시되는 보조 바 (미가용 안내 / 공개 방 목록)
+        _steamSubBarPanel = new PanelContainer
+        {
+            Name = "SteamSubBarPanel",
+            Visible = false
+        };
+        var steamSubStyle = new StyleBoxFlat
+        {
+            BgColor = new Color(0.04f, 0.12f, 0.22f, 0.78f),
+            BorderColor = new Color(0.42f, 0.84f, 1.0f, 0.65f)
+        };
+        steamSubStyle.SetBorderWidthAll(1);
+        steamSubStyle.SetCornerRadiusAll(8);
+        steamSubStyle.SetContentMarginAll(6f);
+        _steamSubBarPanel.AddThemeStyleboxOverride("panel", steamSubStyle);
+        topVBox.AddChild(_steamSubBarPanel);
+
+        var steamSubVBox = new VBoxContainer { Name = "SteamSubBarVBox" };
+        steamSubVBox.AddThemeConstantOverride("separation", 4);
+        _steamSubBarPanel.AddChild(steamSubVBox);
+
+        _steamSubBarInfoLabel = new Label
+        {
+            Name = "SteamSubBarInfoLabel",
+            Text = "GodotSteam 설치 및 Steam 실행 시 활성화 — 현재는 직접 연결(LAN/IP) 사용 가능",
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            AutowrapMode = TextServer.AutowrapMode.WordSmart
+        };
+        _steamSubBarInfoLabel.AddThemeFontSizeOverride("font_size", 12);
+        _steamSubBarInfoLabel.AddThemeColorOverride("font_color", new Color(1.0f, 0.92f, 0.56f, 1.0f));
+        steamSubVBox.AddChild(_steamSubBarInfoLabel);
+
+        _steamPublicLobbyListBox = new VBoxContainer
+        {
+            Name = "SteamPublicLobbyListBox",
+            Visible = false
+        };
+        _steamPublicLobbyListBox.AddThemeConstantOverride("separation", 3);
+        steamSubVBox.AddChild(_steamPublicLobbyListBox);
 
         _errorLabel = new Label
         {
@@ -298,7 +553,7 @@ public partial class LobbyPanelView : VBoxContainer
         columnsRow.AddThemeConstantOverride("separation", 14);
         AddChild(columnsRow);
 
-        // 2-A. 좌측 칼럼: 무대 테마 + 경기 시간 설정 + 7종 역할 수량 커스텀
+        // 2-A. 좌측 칼럼: 무대 테마 + 경기 시간 + 야간 포식자 음성 밀담 + 7종 역할 수량 커스텀 (7인 좁은 창 스크롤 대응)
         _leftPanel = new PanelContainer
         {
             Name = "RoomSettingsPanel",
@@ -308,9 +563,22 @@ public partial class LobbyPanelView : VBoxContainer
         };
         columnsRow.AddChild(_leftPanel);
 
-        var leftVBox = new VBoxContainer { Name = "RoomSettingsVBox" };
-        leftVBox.AddThemeConstantOverride("separation", 5);
-        _leftPanel.AddChild(leftVBox);
+        var leftScroll = new ScrollContainer
+        {
+            Name = "RoomSettingsScroll",
+            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill
+        };
+        _leftPanel.AddChild(leftScroll);
+
+        var leftVBox = new VBoxContainer
+        {
+            Name = "RoomSettingsVBox",
+            SizeFlagsHorizontal = SizeFlags.ExpandFill
+        };
+        leftVBox.AddThemeConstantOverride("separation", 4);
+        leftScroll.AddChild(leftVBox);
 
         var themeHeader = new Label { Text = "무대 테마 선택" };
         themeHeader.AddThemeFontSizeOverride("font_size", 16);
@@ -441,6 +709,41 @@ public partial class LobbyPanelView : VBoxContainer
         };
         fineTuneRow.AddChild(_nightPlusButton);
 
+        // 야간 포식자 음성 밀담 ON/OFF (기본 ON, Host 전환 -> 전체 클라이언트 동기화)
+        var voiceRuleRow = new HBoxContainer { Name = "NightPredatorVoiceRow" };
+        voiceRuleRow.AddThemeConstantOverride("separation", 6);
+        leftVBox.AddChild(voiceRuleRow);
+
+        var voiceRuleLabel = new Label
+        {
+            Text = "🎙️ 야간 포식자 음성 밀담",
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            ClipText = true
+        };
+        voiceRuleLabel.AddThemeFontSizeOverride("font_size", 13);
+        voiceRuleRow.AddChild(voiceRuleLabel);
+
+        _nightPredatorVoiceButton = new Button
+        {
+            Name = "NightPredatorVoiceToggleBtn",
+            Text = "ON",
+            CustomMinimumSize = new Vector2(64, 26),
+            Disabled = true
+        };
+        _nightPredatorVoiceButton.AddThemeFontSizeOverride("font_size", 12);
+        _nightPredatorVoiceButton.Pressed += () =>
+        {
+            if (_securityBridge is null || _stateMachine is null)
+            {
+                return;
+            }
+
+            _audioManager?.PlayUiClick();
+            var nextAllow = !_securityBridge.CurrentVoiceSettings.AllowNightPredatorVoice;
+            _stateMachine.HostSetAllowNightPredatorVoice(nextAllow);
+        };
+        voiceRuleRow.AddChild(_nightPredatorVoiceButton);
+
         leftVBox.AddChild(new HSeparator());
 
         var roleTopRow = new HBoxContainer();
@@ -479,19 +782,12 @@ public partial class LobbyPanelView : VBoxContainer
         _roleSetupStatusLabel.AddThemeFontSizeOverride("font_size", 13);
         leftVBox.AddChild(_roleSetupStatusLabel);
 
-        var roleScroll = new ScrollContainer
-        {
-            SizeFlagsHorizontal = SizeFlags.ExpandFill,
-            SizeFlagsVertical = SizeFlags.ExpandFill
-        };
-        leftVBox.AddChild(roleScroll);
-
         var roleRowsBox = new VBoxContainer
         {
             SizeFlagsHorizontal = SizeFlags.ExpandFill
         };
         roleRowsBox.AddThemeConstantOverride("separation", 3);
-        roleScroll.AddChild(roleRowsBox);
+        leftVBox.AddChild(roleRowsBox);
 
         foreach (var role in CustomRoleSetup.AllRoles)
         {
@@ -918,6 +1214,174 @@ public partial class LobbyPanelView : VBoxContainer
         _previewBreathTween.TweenProperty(_skinPreviewRect, "scale", Vector2.One, 1.0f);
     }
 
+    private void OnSelectBackendPressed(NetworkBackendKind backend)
+    {
+        if (_securityBridge is null || _securityBridge.HasActiveMultiplayerPeer)
+        {
+            return;
+        }
+
+        _audioManager?.PlayUiClick();
+        ClearError();
+        _selectedUiBackend = backend;
+        _securityBridge.SelectBackend(backend);
+        RefreshBackendModeUi();
+        RefreshConnectionButtons();
+    }
+
+    private void OnSteamHostPressed()
+    {
+        if (_securityBridge is null)
+        {
+            return;
+        }
+
+        _audioManager?.PlayUiClick();
+        ClearError();
+
+        if (!_securityBridge.IsSteamAvailable)
+        {
+            ShowError(_securityBridge.SteamAvailabilityStatusText);
+            return;
+        }
+
+        if (!TryValidateNickname(allowEmpty: true, out var nickname, out var nickErr))
+        {
+            ShowError(nickErr);
+            return;
+        }
+
+        var visIdx = Math.Clamp(_steamVisibilityOption.Selected, 0, 2);
+        var visibility = (RoomVisibility)_steamVisibilityOption.GetItemId(visIdx);
+        var themeId = _themeManager?.CurrentTheme?.ThemeId ?? SealThemeFactory.ArcticThemeId;
+
+        var res = _securityBridge.CreateSteamHost(
+            visibility,
+            RolePresetTable.MaxPlayers,
+            nickname,
+            _selectedSkinId,
+            themeId);
+
+        if (!res.Ok)
+        {
+            ShowError(res.Message);
+            return;
+        }
+
+        _statusLabel.Text = "Steam 방 생성 중...";
+        RefreshBackendModeUi();
+        RefreshConnectionButtons();
+    }
+
+    private void OnSteamJoinByCodePressed()
+    {
+        if (_securityBridge is null)
+        {
+            return;
+        }
+
+        _audioManager?.PlayUiClick();
+        ClearError();
+
+        if (!_securityBridge.IsSteamAvailable)
+        {
+            ShowError(_securityBridge.SteamAvailabilityStatusText);
+            return;
+        }
+
+        if (!RoomCodePolicy.TryNormalize(_steamRoomCodeEdit.Text, out var normalizedCode))
+        {
+            ShowError("방 코드는 혼동 문자(0,O,1,I,L)를 제외한 6자리 영숫자여야 합니다.");
+            return;
+        }
+
+        _steamRoomCodeEdit.Text = RoomCodePolicy.FormatForDisplay(normalizedCode);
+        var res = _securityBridge.JoinSteamByRoomCode(normalizedCode);
+        if (!res.Ok)
+        {
+            ShowError(res.Message);
+            return;
+        }
+
+        _statusLabel.Text = $"코드 {RoomCodePolicy.FormatForDisplay(normalizedCode)} 검색 중...";
+        RefreshBackendModeUi();
+    }
+
+    private void OnSteamRefreshPublicLobbiesPressed()
+    {
+        if (_securityBridge is null)
+        {
+            return;
+        }
+
+        _audioManager?.PlayUiClick();
+        ClearError();
+        if (!_securityBridge.IsSteamAvailable)
+        {
+            ShowError(_securityBridge.SteamAvailabilityStatusText);
+            return;
+        }
+
+        _securityBridge.RequestSteamPublicLobbies();
+    }
+
+    private void ApplyDefaultSteamPersonaNicknameIfEmpty()
+    {
+        if (!_isUiBuilt || _securityBridge is null || !_securityBridge.IsSteamAvailable)
+        {
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(_nicknameEdit.Text))
+        {
+            return;
+        }
+
+        var persona = _securityBridge.SteamLocalPersonaName?.Trim();
+        if (string.IsNullOrWhiteSpace(persona))
+        {
+            return;
+        }
+
+        _nicknameEdit.Text = persona.Length > 16 ? persona[..16] : persona;
+    }
+
+    private void OnSteamCopyRoomCodePressed()
+    {
+        if (_securityBridge is null)
+        {
+            return;
+        }
+
+        var code = _securityBridge.ConnectionSnapshot.FormatShareableEndpoint();
+        if (string.IsNullOrWhiteSpace(code))
+        {
+            return;
+        }
+
+        DisplayServer.ClipboardSet(code);
+        _audioManager?.PlayUiClick();
+        _statusLabel.Text = $"✓ 코드 {RoomCodePolicy.FormatForDisplay(code)} 복사됨";
+    }
+
+    private void OnSteamInviteFriendsPressed()
+    {
+        if (_securityBridge is null)
+        {
+            return;
+        }
+
+        _audioManager?.PlayUiClick();
+        if (!_securityBridge.TryOpenSteamFriendInviteOverlay(out var msg))
+        {
+            ShowError(msg);
+        }
+        else
+        {
+            _statusLabel.Text = "✓ Steam 친구 초대창 열림";
+        }
+    }
+
     private void OnHostPressed()
     {
         if (_securityBridge is null)
@@ -1081,6 +1545,11 @@ public partial class LobbyPanelView : VBoxContainer
         RefreshTimerConfigUi(config);
     }
 
+    private void HandleVoiceSettingsUpdated(VoiceRoomSettings settings)
+    {
+        RefreshVoiceSettingsUi(settings);
+    }
+
     private void HandlePhaseChanged(PhaseSnapshot snapshot)
     {
         Visible = snapshot.Phase == GamePhase.Lobby;
@@ -1088,6 +1557,197 @@ public partial class LobbyPanelView : VBoxContainer
         {
             ClearError();
             RefreshConnectionButtons();
+        }
+    }
+
+    private void HandleTimerUpdated(float remainingSeconds)
+    {
+        if (Visible && _securityBridge is not null && _securityBridge.CurrentPhaseSnapshot.Phase != GamePhase.Lobby)
+        {
+            Visible = false;
+        }
+    }
+
+    private void HandleLocalRoleAssigned(ClientRoleAssignment assignment)
+    {
+        if (Visible && _securityBridge is not null && _securityBridge.CurrentPhaseSnapshot.Phase != GamePhase.Lobby)
+        {
+            Visible = false;
+        }
+    }
+
+    private void HandleTransportSnapshotChanged(TransportConnectionSnapshot snapshot)
+    {
+        _selectedUiBackend = _securityBridge?.SelectedBackendKind ?? snapshot.BackendKind;
+        RefreshBackendModeUi();
+        RefreshConnectionButtons();
+    }
+
+    private void HandlePublicLobbiesUpdated(IReadOnlyList<PublicLobbyEntry> lobbies)
+    {
+        RefreshPublicLobbyList(lobbies);
+    }
+
+    private void HandleTransportStatusMessage(string message)
+    {
+        ShowError(message);
+    }
+
+    private void RefreshBackendModeUi()
+    {
+        if (!_isUiBuilt || _securityBridge is null)
+        {
+            return;
+        }
+
+        var connected = _securityBridge.HasActiveMultiplayerPeer;
+        var isSteamSelected = _selectedUiBackend == NetworkBackendKind.SteamRelay;
+        var steamAvailable = _securityBridge.IsSteamAvailable;
+        var snap = _securityBridge.ConnectionSnapshot;
+
+        // 입장 전/후 역할 분리: 연결 완료 후에는 상단 모드 전환 바와 방 만들기/참가 폼을 숨기고 콤팩트 상태 바만 표시
+        _backendModeRow.Visible = !connected;
+        _enetControlsBox.Visible = !connected && !isSteamSelected;
+        _steamControlsBox.Visible = !connected && isSteamSelected;
+        _steamSubBarPanel.Visible = !connected && isSteamSelected;
+        _connectedControlsBox.Visible = connected;
+        _applyNameButton.Visible = connected;
+
+        if (connected)
+        {
+            var isSteamSession = snap.BackendKind == NetworkBackendKind.SteamRelay;
+            if (isSteamSession)
+            {
+                var codeDisp = RoomCodePolicy.FormatForDisplay(snap.RoomCode);
+                _connectedBadgeLabel.Text = string.IsNullOrEmpty(codeDisp)
+                    ? "🌐 Steam"
+                    : $"🌐 Steam · {codeDisp}";
+                _connectedBadgePanel.TooltipText = snap.StatusSummary;
+                _connectedBadgeStyle.BgColor = new Color(0.08f, 0.25f, 0.42f, 0.94f);
+                _connectedBadgeStyle.BorderColor = new Color(0.42f, 0.92f, 1.0f, 0.96f);
+                _connectedCopyCodeButton.Visible = !string.IsNullOrEmpty(codeDisp);
+                _connectedInviteFriendsButton.Visible = snap.SteamLobbyId > 0;
+            }
+            else
+            {
+                _connectedBadgeLabel.Text = "🔌 LAN · IP";
+                _connectedBadgePanel.TooltipText = snap.FormatShareableEndpoint();
+                _connectedBadgeStyle.BgColor = new Color(0.10f, 0.24f, 0.34f, 0.92f);
+                _connectedBadgeStyle.BorderColor = new Color(0.56f, 0.88f, 0.98f, 0.86f);
+                _connectedCopyCodeButton.Visible = false;
+                _connectedInviteFriendsButton.Visible = false;
+            }
+
+            return;
+        }
+
+        // 접속 전 화면: 모드 탭 선택 대비 강조
+        _backendSteamButton.Modulate = isSteamSelected
+            ? new Color(1.0f, 0.95f, 0.56f, 1.0f)
+            : new Color(0.84f, 0.90f, 0.97f, 0.86f);
+        _backendEnetButton.Modulate = !isSteamSelected
+            ? new Color(1.0f, 0.95f, 0.56f, 1.0f)
+            : new Color(0.84f, 0.90f, 0.97f, 0.86f);
+
+        _backendStatusLabel.Text = isSteamSelected
+            ? $"🌐 Steam 릴레이 · {_securityBridge.SteamAvailabilityStatusText}"
+            : $"🔌 직접 연결 (LAN · IP) 활성 · Steam: {_securityBridge.SteamAvailabilityStatusText}";
+
+        // Steam 컨트롤 활성 시 선명한 일반 버튼 대비 유지, 미가용 시에만 명확히 어둡게 구분
+        var steamControlTint = steamAvailable ? Colors.White : new Color(0.70f, 0.76f, 0.84f, 0.72f);
+        _steamVisibilityOption.Modulate = steamControlTint;
+        _steamHostButton.Modulate = steamAvailable ? new Color(1.0f, 0.97f, 0.84f, 1.0f) : steamControlTint;
+        _steamRoomCodeEdit.Modulate = steamControlTint;
+        _steamJoinCodeButton.Modulate = steamControlTint;
+        _steamRefreshLobbiesButton.Modulate = steamControlTint;
+
+        if (!isSteamSelected)
+        {
+            return;
+        }
+
+        if (!steamAvailable)
+        {
+            _steamSubBarInfoLabel.Text = "ℹ GodotSteam 설치 및 Steam 실행 시 활성화 — 현재는 직접 연결(LAN/IP) 사용 가능";
+            _steamSubBarInfoLabel.AddThemeColorOverride("font_color", new Color(1.0f, 0.90f, 0.52f, 0.98f));
+            _steamPublicLobbyListBox.Visible = false;
+            return;
+        }
+
+        _steamSubBarInfoLabel.Text = $"✓ {_securityBridge.SteamAvailabilityStatusText} — 방을 만들거나 6자리 코드로 참가하세요.";
+        _steamSubBarInfoLabel.AddThemeColorOverride("font_color", new Color(0.54f, 0.98f, 0.78f, 1.0f));
+    }
+
+    private void RefreshPublicLobbyList(IReadOnlyList<PublicLobbyEntry> lobbies)
+    {
+        if (!_isUiBuilt)
+        {
+            return;
+        }
+
+        foreach (var child in _steamPublicLobbyListBox.GetChildren())
+        {
+            child.QueueFree();
+        }
+
+        if (_selectedUiBackend != NetworkBackendKind.SteamRelay ||
+            _securityBridge is null ||
+            !_securityBridge.IsSteamAvailable)
+        {
+            _steamPublicLobbyListBox.Visible = false;
+            return;
+        }
+
+        _steamPublicLobbyListBox.Visible = true;
+        if (lobbies.Count == 0)
+        {
+            var empty = new Label { Text = "조회된 Steam 공개 방이 없습니다." };
+            empty.AddThemeFontSizeOverride("font_size", 11);
+            empty.AddThemeColorOverride("font_color", new Color(0.76f, 0.88f, 0.98f, 0.82f));
+            _steamPublicLobbyListBox.AddChild(empty);
+            return;
+        }
+
+        var shown = 0;
+        foreach (var entry in lobbies)
+        {
+            if (shown >= 3)
+            {
+                break;
+            }
+
+            shown++;
+            var captured = entry;
+            var row = new HBoxContainer();
+            row.AddThemeConstantOverride("separation", 6);
+            _steamPublicLobbyListBox.AddChild(row);
+
+            var lbl = new Label
+            {
+                Text = $"[{RoomCodePolicy.FormatForDisplay(captured.RoomCode)}] {captured.HostDisplayName} ({captured.CurrentPlayers}/{captured.MaxPlayers}) · {captured.ThemeId}",
+                SizeFlagsHorizontal = SizeFlags.ExpandFill,
+                ClipText = true
+            };
+            lbl.AddThemeFontSizeOverride("font_size", 11);
+            row.AddChild(lbl);
+
+            var joinBtn = new Button
+            {
+                Text = captured.IsProtocolCompatible ? "입장" : "버전 불일치",
+                Disabled = !captured.IsProtocolCompatible || _securityBridge.HasActiveMultiplayerPeer,
+                CustomMinimumSize = new Vector2(78, 22)
+            };
+            joinBtn.AddThemeFontSizeOverride("font_size", 11);
+            joinBtn.Pressed += () =>
+            {
+                _audioManager?.PlayUiClick();
+                var res = _securityBridge.JoinSteamByLobbyId(captured.LobbyId);
+                if (!res.Ok)
+                {
+                    ShowError(res.Message);
+                }
+            };
+            row.AddChild(joinBtn);
         }
     }
 
@@ -1167,6 +1827,44 @@ public partial class LobbyPanelView : VBoxContainer
         var ctaPressed = (StyleBoxFlat)ctaNormal.Duplicate();
         ctaPressed.BgColor = ctaBase.Darkened(0.16f);
 
+        // 활성 상태의 Steam 방 만들기 버튼은 선명한 시안 강조 스타일로 명확한 조작 대비 제공
+        var steamPrimaryNormal = new StyleBoxFlat
+        {
+            BgColor = isAquarium
+                ? new Color(0.10f, 0.54f, 0.66f, 0.98f)
+                : new Color(0.12f, 0.46f, 0.68f, 0.98f),
+            BorderColor = theme.AccentColor with { A = 0.98f },
+            ShadowColor = new Color(0f, 0f, 0f, 0.42f),
+            ShadowSize = 5,
+            ShadowOffset = new Vector2(0f, 2f)
+        };
+        steamPrimaryNormal.SetBorderWidthAll(2);
+        steamPrimaryNormal.SetCornerRadiusAll(10);
+        steamPrimaryNormal.SetContentMarginAll(7f);
+
+        var steamPrimaryHover = (StyleBoxFlat)steamPrimaryNormal.Duplicate();
+        steamPrimaryHover.BgColor = steamPrimaryNormal.BgColor.Lightened(0.16f);
+        steamPrimaryHover.BorderColor = Colors.White;
+
+        var steamPrimaryPressed = (StyleBoxFlat)steamPrimaryNormal.Duplicate();
+        steamPrimaryPressed.BgColor = steamPrimaryNormal.BgColor.Darkened(0.14f);
+
+        var steamPrimaryDisabled = new StyleBoxFlat
+        {
+            BgColor = theme.PrimaryColor.Darkened(0.28f) with { A = 0.68f },
+            BorderColor = theme.SecondaryColor with { A = 0.30f }
+        };
+        steamPrimaryDisabled.SetBorderWidthAll(1);
+        steamPrimaryDisabled.SetCornerRadiusAll(10);
+        steamPrimaryDisabled.SetContentMarginAll(7f);
+
+        _steamHostButton.AddThemeStyleboxOverride("normal", steamPrimaryNormal);
+        _steamHostButton.AddThemeStyleboxOverride("hover", steamPrimaryHover);
+        _steamHostButton.AddThemeStyleboxOverride("pressed", steamPrimaryPressed);
+        _steamHostButton.AddThemeStyleboxOverride("disabled", steamPrimaryDisabled);
+        _steamHostButton.AddThemeColorOverride("font_color", Colors.White);
+        _steamHostButton.AddThemeColorOverride("font_disabled_color", new Color(0.85f, 0.90f, 0.95f, 0.42f));
+
         _startGameButton.AddThemeStyleboxOverride("normal", ctaNormal);
         _startGameButton.AddThemeStyleboxOverride("hover", ctaHover);
         _startGameButton.AddThemeStyleboxOverride("pressed", ctaPressed);
@@ -1179,13 +1877,25 @@ public partial class LobbyPanelView : VBoxContainer
     {
         var connected = _securityBridge is not null && _securityBridge.HasActiveMultiplayerPeer;
         var isHost = _securityBridge is not null && _securityBridge.IsHostAuthority;
+        var steamAvailable = _securityBridge is not null && _securityBridge.IsSteamAvailable;
+
+        _backendSteamButton.Disabled = connected;
+        _backendEnetButton.Disabled = connected;
 
         _hostButton.Disabled = connected;
         _joinButton.Disabled = connected;
         _addressEdit.Editable = !connected;
         _portEdit.Editable = !connected;
+
+        _steamVisibilityOption.Disabled = connected || !steamAvailable;
+        _steamHostButton.Disabled = connected || !steamAvailable;
+        _steamRoomCodeEdit.Editable = !connected && steamAvailable;
+        _steamJoinCodeButton.Disabled = connected || !steamAvailable;
+        _steamRefreshLobbiesButton.Disabled = connected || !steamAvailable;
+
         _disconnectButton.Disabled = !connected;
         _applyNameButton.Disabled = !connected;
+        RefreshBackendModeUi();
 
         foreach (var btn in _themeCardButtons.Values)
         {
@@ -1209,10 +1919,12 @@ public partial class LobbyPanelView : VBoxContainer
         _dayPlusButton.Disabled = !canEditRoles;
         _nightMinusButton.Disabled = !canEditRoles;
         _nightPlusButton.Disabled = !canEditRoles;
+        _nightPredatorVoiceButton.Disabled = !canEditRoles;
 
         if (_securityBridge is not null)
         {
             RefreshTimerConfigUi(_securityBridge.CurrentTimerConfig);
+            RefreshVoiceSettingsUi(_securityBridge.CurrentVoiceSettings);
         }
 
         _startGameButton.Visible = isHost;
@@ -1343,6 +2055,15 @@ public partial class LobbyPanelView : VBoxContainer
                 ? new Color(1.0f, 0.94f, 0.50f, 1.0f)
                 : new Color(0.82f, 0.88f, 0.96f, 0.88f);
         }
+    }
+
+    private void RefreshVoiceSettingsUi(VoiceRoomSettings settings)
+    {
+        var enabled = settings.AllowNightPredatorVoice;
+        _nightPredatorVoiceButton.Text = enabled ? "ON" : "OFF";
+        _nightPredatorVoiceButton.Modulate = enabled
+            ? new Color(0.42f, 1.0f, 0.72f, 1.0f)
+            : new Color(0.95f, 0.56f, 0.58f, 0.90f);
     }
 
     private bool TryValidateNickname(bool allowEmpty, out string? nickname, out string errorMessage)

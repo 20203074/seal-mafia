@@ -23,6 +23,9 @@ public partial class AudioManagerNode : Node
     public const string VoiceBusName = "Voice";
 
     private const float BgmCrossfadeSeconds = 0.85f;
+    // Master=85% / BGM=65% / SFX=80% / Voice=100% 기본값에서 음성 대화가 선명히 들리도록 BGM/SFX 마스터링 헤드룸 확보
+    private const float BgmNominalDb = -8.5f;
+    private const float SfxNominalDb = -2.5f;
     private const float SilentDb = -48.0f;
     private const int SfxPoolSize = 8;
 
@@ -149,7 +152,7 @@ public partial class AudioManagerNode : Node
         {
             Name = "BgmPlayerA",
             Bus = BgmBusName,
-            VolumeDb = 0f
+            VolumeDb = BgmNominalDb
         };
         AddChild(_bgmPlayerA);
 
@@ -167,7 +170,7 @@ public partial class AudioManagerNode : Node
             {
                 Name = $"SfxPlayer_{i}",
                 Bus = SfxBusName,
-                VolumeDb = 0f
+                VolumeDb = SfxNominalDb
             };
             AddChild(player);
             _sfxPool.Add(player);
@@ -410,7 +413,7 @@ public partial class AudioManagerNode : Node
             oldPlayer.Stop();
             oldPlayer.VolumeDb = SilentDb;
             newPlayer.Stream = nextStream;
-            newPlayer.VolumeDb = 0f;
+            newPlayer.VolumeDb = BgmNominalDb;
             newPlayer.Play();
             return;
         }
@@ -421,7 +424,7 @@ public partial class AudioManagerNode : Node
 
         _bgmCrossfadeTween = CreateTween();
         _bgmCrossfadeTween.SetParallel(true);
-        _bgmCrossfadeTween.TweenProperty(newPlayer, "volume_db", 0.0f, BgmCrossfadeSeconds)
+        _bgmCrossfadeTween.TweenProperty(newPlayer, "volume_db", BgmNominalDb, BgmCrossfadeSeconds)
             .SetTrans(Tween.TransitionType.Sine)
             .SetEase(Tween.EaseType.Out);
         _bgmCrossfadeTween.TweenProperty(oldPlayer, "volume_db", SilentDb, BgmCrossfadeSeconds)

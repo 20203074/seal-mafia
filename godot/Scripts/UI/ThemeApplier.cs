@@ -197,11 +197,20 @@ public partial class ThemeApplier : Node
         var inputStyle = new StyleBoxFlat
         {
             BgColor = data.BackgroundTint.Darkened(0.14f) with { A = 0.94f },
-            BorderColor = data.AccentColor with { A = 0.65f }
+            BorderColor = data.AccentColor with { A = 0.78f }
         };
         inputStyle.SetBorderWidthAll(2);
         inputStyle.SetCornerRadiusAll(9);
         inputStyle.SetContentMarginAll(6f);
+
+        var inputReadOnlyStyle = new StyleBoxFlat
+        {
+            BgColor = data.PrimaryColor.Darkened(0.30f) with { A = 0.68f },
+            BorderColor = data.SecondaryColor with { A = 0.34f }
+        };
+        inputReadOnlyStyle.SetBorderWidthAll(1);
+        inputReadOnlyStyle.SetCornerRadiusAll(9);
+        inputReadOnlyStyle.SetContentMarginAll(6f);
 
         var progressBg = new StyleBoxFlat
         {
@@ -227,6 +236,7 @@ public partial class ThemeApplier : Node
         uiTheme.SetStylebox("pressed", "OptionButton", buttonPressed);
         uiTheme.SetStylebox("disabled", "OptionButton", buttonDisabled);
         uiTheme.SetStylebox("normal", "LineEdit", inputStyle);
+        uiTheme.SetStylebox("read_only", "LineEdit", inputReadOnlyStyle);
         uiTheme.SetStylebox("focus", "LineEdit", buttonHover);
         uiTheme.SetStylebox("background", "ProgressBar", progressBg);
         uiTheme.SetStylebox("fill", "ProgressBar", progressFill);
@@ -250,8 +260,14 @@ public partial class ThemeApplier : Node
         uiTheme.SetConstant("outline_size", "Button", 2);
 
         uiTheme.SetColor("font_color", "OptionButton", data.TextColor);
+        uiTheme.SetColor("font_hover_color", "OptionButton", Colors.White);
+        uiTheme.SetColor("font_pressed_color", "OptionButton", Colors.White);
+        uiTheme.SetColor("font_disabled_color", "OptionButton", data.TextColor with { A = 0.42f });
+        uiTheme.SetColor("font_outline_color", "OptionButton", outlineColor);
+        uiTheme.SetConstant("outline_size", "OptionButton", 2);
         uiTheme.SetColor("font_color", "LineEdit", data.TextColor);
-        uiTheme.SetColor("font_placeholder_color", "LineEdit", data.TextColor with { A = 0.58f });
+        uiTheme.SetColor("font_uneditable_color", "LineEdit", data.TextColor with { A = 0.48f });
+        uiTheme.SetColor("font_placeholder_color", "LineEdit", data.TextColor with { A = 0.68f });
         uiTheme.SetColor("default_color", "RichTextLabel", data.TextColor);
 
         // 1280x720 기준(바둑판 축소 시에도 선명히 읽히는 폰트 스케일)

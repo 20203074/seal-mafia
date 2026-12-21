@@ -412,14 +412,16 @@ public partial class TablePopupOverlayNode : Control
             return null;
         }
 
+        var speechMin = slot.SpeechPanel.GetCombinedMinimumSize();
+        var pingMin = slot.PingPanel.GetCombinedMinimumSize();
         var speechSize = new Vector2(
-            Mathf.Max(182f, slot.SpeechPanel.Size.X),
-            Mathf.Max(40f, slot.SpeechPanel.Size.Y));
+            Mathf.Max(182f, Mathf.Max(slot.SpeechPanel.Size.X, speechMin.X)),
+            Mathf.Max(42f, Mathf.Max(slot.SpeechPanel.Size.Y, speechMin.Y)));
         var pingSize = new Vector2(
-            Mathf.Max(146f, slot.PingPanel.Size.X),
-            Mathf.Max(34f, slot.PingPanel.Size.Y));
+            Mathf.Max(146f, Mathf.Max(slot.PingPanel.Size.X, pingMin.X)),
+            Mathf.Max(34f, Mathf.Max(slot.PingPanel.Size.Y, pingMin.Y)));
 
-        const float slotGap = 5f;
+        const float slotGap = 6f;
         var groupWidth = showSpeech && showPing
             ? Mathf.Max(speechSize.X, pingSize.X)
             : showSpeech ? speechSize.X : pingSize.X;
@@ -432,7 +434,7 @@ public partial class TablePopupOverlayNode : Control
         var perp = new Vector2(-dir.Y, dir.X);
 
         // 1. 화자 좌석 바운딩 박스 바깥의 "테이블 안쪽" 안전 위치로 초기 앵커 계산
-        const float seatMargin = 10f;
+        const float seatMargin = 12f;
         Vector2 baseCenter;
         if (Mathf.Abs(dir.Y) >= Mathf.Abs(dir.X) * 1.15f)
         {
@@ -454,10 +456,10 @@ public partial class TablePopupOverlayNode : Control
         var safeRect = ComputeSafeStageRect(layout.StageBounds);
         baseCenter = ClampGroupCenter(baseCenter, groupWidth, groupHeight, safeRect);
 
-        // 2. 좌석 + 기배치된 다른 활성 말풍선/핑 영역을 모두 회피하는 최적 비충돌 위치 탐색
-        ReadOnlySpan<float> radialSteps = [0f, 18f, 36f, 56f, 78f, 102f];
-        ReadOnlySpan<float> lateralSteps = [0f, 30f, -30f, 62f, -62f, 96f, -96f];
-        ReadOnlySpan<float> verticalNudges = [0f, 44f, -44f, 84f, -84f];
+        // 2. 좌석 + 기배치된 다른 활성 말풍선/핑 영역을 최소 16px 안전 여백으로 회피하는 최적 위치 탐색
+        ReadOnlySpan<float> radialSteps = [0f, 18f, 38f, 60f, 84f, 110f, 136f];
+        ReadOnlySpan<float> lateralSteps = [0f, 32f, -32f, 66f, -66f, 102f, -102f, 144f, -144f];
+        ReadOnlySpan<float> verticalNudges = [0f, 44f, -44f, 82f, -82f, 116f, -116f];
 
         var bestCenter = baseCenter;
         var bestScore = float.MaxValue;
@@ -484,6 +486,22 @@ public partial class TablePopupOverlayNode : Control
             }
         }
 
+        // 밀집 좌석(7~12인) 최후 안전망: 테이블 중앙 주변 링 포인트 탐색
+        if (!foundZeroCollision)
+        {
+            ReadOnlySpan<float> ringAngles = [0f, 0.785f, 1.57f, 2.356f, 3.1416f, -2.356f, -1.57f, -0.785f];
+            ReadOnlySpan<float> ringRadii = [0f, 48f, 96f];
+            foreach (var rad in ringRadii)
+            {
+                foreach (var ang in ringAngles)
+                {
+                    var offset = new Vector2(MathF.Cos(ang) * rad * 1.25f, MathF.Sin(ang) * rad * 0.82f);
+                    var cand = ClampGroupCenter(layout.TableCenter + offset, groupWidth, groupHeight, safeRect);
+                    EvaluateCandidate(cand);
+                }
+            }
+        }
+
         void EvaluateCandidate(Vector2 candCenter)
         {
             var candRect = new Rect2(
@@ -492,11 +510,12 @@ public partial class TablePopupOverlayNode : Control
                 groupWidth,
                 groupHeight);
 
-            var seatOverlap = ComputeTotalOverlapArea(candRect, layout.SeatBounds.Values, padding: 5f);
-            var popupOverlap = ComputeTotalOverlapArea(candRect, placedPopupRects, padding: 7f);
+            // 좌석 경계 8px, 인접 말풍선/핑 간 16px(그림자+테두리 포함 시각 여백) 안전 패딩 강제
+            var seatOverlap = ComputeTotalOverlapArea(candRect, layout.SeatBounds.Values, padding: 8f);
+            var popupOverlap = ComputeTotalOverlapArea(candRect, placedPopupRects, padding: 16f);
             var distCost = candCenter.DistanceTo(baseCenter) * 0.02f;
 
-            var score = seatOverlap * 12.0f + popupOverlap * 10.0f + distCost;
+            var score = seatOverlap * 12.0f + popupOverlap * 16.0f + distCost;
             var zeroCol = seatOverlap <= 0.01f && popupOverlap <= 0.01f;
 
             if (zeroCol && !foundZeroCollision)
@@ -512,25 +531,25 @@ public partial class TablePopupOverlayNode : Control
             }
         }
 
+        Rect2? actualPlacedUnion = null;
         var topY = bestCenter.Y - groupHeight * 0.5f;
         if (showSpeech)
         {
-            var speechTopLeft = new Vector2(bestCenter.X - speechSize.X * 0.5f, topY);
-            slot.SpeechPanel.Position = ClampTopLeft(speechTopLeft, speechSize, safeRect);
-            topY += speechSize.Y + slotGap;
+            var speechPos = ClampTopLeft(new Vector2(bestCenter.X - speechSize.X * 0.5f, topY), speechSize, safeRect);
+            slot.SpeechPanel.Position = speechPos;
+            actualPlacedUnion = new Rect2(speechPos, speechSize);
+            topY = speechPos.Y + speechSize.Y + slotGap;
         }
 
         if (showPing)
         {
-            var pingTopLeft = new Vector2(bestCenter.X - pingSize.X * 0.5f, topY);
-            slot.PingPanel.Position = ClampTopLeft(pingTopLeft, pingSize, safeRect);
+            var pingPos = ClampTopLeft(new Vector2(bestCenter.X - pingSize.X * 0.5f, topY), pingSize, safeRect);
+            slot.PingPanel.Position = pingPos;
+            var pingRect = new Rect2(pingPos, pingSize);
+            actualPlacedUnion = actualPlacedUnion.HasValue ? actualPlacedUnion.Value.Merge(pingRect) : pingRect;
         }
 
-        return new Rect2(
-            bestCenter.X - groupWidth * 0.5f,
-            bestCenter.Y - groupHeight * 0.5f,
-            groupWidth,
-            groupHeight);
+        return actualPlacedUnion;
     }
 
     private static float ComputeTotalOverlapArea(Rect2 candidate, IEnumerable<Rect2> obstacles, float padding)

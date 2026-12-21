@@ -212,6 +212,8 @@ public partial class StageBackdropNode : Control
         float VignetteStrength);
 
     private ColorRect _shaderRect = null!;
+    private ColorRect? _shaderWarmupRect;
+    private int _shaderWarmupFramesRemaining;
     private TextureRect _customBgTextureRect = null!;
     private ColorRect _moodOverlayRect = null!;
 
@@ -228,6 +230,21 @@ public partial class StageBackdropNode : Control
     public override void _Ready()
     {
         EnsureBuilt();
+    }
+
+    public override void _Process(double delta)
+    {
+        if (_shaderWarmupRect is null)
+        {
+            return;
+        }
+
+        _shaderWarmupFramesRemaining--;
+        if (_shaderWarmupFramesRemaining <= 0)
+        {
+            _shaderWarmupRect.QueueFree();
+            _shaderWarmupRect = null;
+        }
     }
 
     private void EnsureBuilt()
@@ -279,6 +296,19 @@ public partial class StageBackdropNode : Control
 
         _currentState = ResolveTargetState(_currentStyle, _currentPhase);
         ApplyStateImmediate(_currentState);
+
+        // D3D12 첫 테마 전환 시 셰이더 PSO 동시 컴파일로 인한 프레임 스톨 방지용 2프레임 미세 프리웜
+        _shaderWarmupRect = new ColorRect
+        {
+            Name = "AquariumShaderWarmup",
+            Color = new Color(1f, 1f, 1f, 0.004f),
+            Material = _aquariumMaterial,
+            Position = Vector2.Zero,
+            Size = new Vector2(2f, 2f),
+            MouseFilter = MouseFilterEnum.Ignore
+        };
+        AddChild(_shaderWarmupRect);
+        _shaderWarmupFramesRemaining = 2;
     }
 
     public void ApplyTheme(ThemeData theme)

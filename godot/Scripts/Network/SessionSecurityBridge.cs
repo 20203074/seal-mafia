@@ -22,19 +22,57 @@ public partial class SessionSecurityBridge : Node
     public const long HostPeerId = 1;
     private const long NoTargetSentinel = -1L;
     private const int NoEnumSentinel = -1;
+    private const int MaxVoicePayloadBytes = 2200;
+
+    // 듀얼 전송 백엔드 (ENet 직접 연결 + 런타임 안전 Steam 릴레이)
+    private readonly ENetSessionTransport _enetTransport = new();
+    private readonly SteamSessionTransport _steamTransport = new();
+    private ISessionTransport _activeTransport;
+    private IReadOnlyList<PublicLobbyEntry> _lastPublicLobbies = Array.Empty<PublicLobbyEntry>();
+    private string? _pendingHostDisplayName;
+    private int _pendingHostSkinId = SealSkinCatalog.DefaultSkinId;
+    private bool _transportsInitialized;
 
     // Host(Peer ID 1) 전용 비공개 메모리 — 게임 진행 중 절대 브로드캐스트하지 않는다.
     private readonly Dictionary<long, PlayerRoleState> _hostRoleStates = new();
     private readonly Dictionary<long, NightAction> _hostPendingNightActions = new();
     private readonly Dictionary<long, DayVote> _hostPendingDayVotes = new();
     private readonly HashSet<long> _hostEarlyVoteSkipPeers = new();
+    private double _nightToDayTransitionSeconds = -1000.0;
 
     // 모든 피어에 동기화되는 공개 플레이어 정보 (TrueRole/DisplayRole 미포함)
     private readonly Dictionary<long, LobbyPlayerInfo> _publicPlayers = new();
 
-    /// <summary>현재 피어에 활성 MultiplayerPeer가 연결되어 있는지 여부.</summary>
+    public SessionSecurityBridge()
+    {
+        _activeTransport = _enetTransport;
+    }
+
+    /// <summary>현재 선택된 전송 백엔드 (ENet 직접 연결 또는 Steam 릴레이).</summary>
+    public NetworkBackendKind SelectedBackendKind => _activeTransport.BackendKind;
+
+    /// <summary>GodotSteam 런타임 및 SteamMultiplayerPeer가 현재 가용한지 여부.</summary>
+    public bool IsSteamAvailable => _steamTransport.IsAvailable;
+
+    /// <summary>Steam 런타임 가용 여부 또는 미가용 사유(한국어).</summary>
+    public string SteamAvailabilityStatusText => _steamTransport.AvailabilityStatusText;
+
+    /// <summary>Steam 로그인 사용자의 페르소나 닉네임 (미가용 시 빈 문자열).</summary>
+    public string SteamLocalPersonaName => _steamTransport.LocalPersonaName;
+
+    /// <summary>현재 선택된 전송 백엔드의 연결 상태 스냅샷.</summary>
+    public TransportConnectionSnapshot ConnectionSnapshot => _activeTransport.ConnectionSnapshot;
+
+    /// <summary>가장 최근 조회한 Steam 공개 로비 목록.</summary>
+    public IReadOnlyList<PublicLobbyEntry> LastPublicLobbies => _lastPublicLobbies;
+
+    /// <summary>현재 피어에 활성 네트워크 세션(ENet/Steam)의 MultiplayerPeer가 연결되어 있는지 여부.
+    /// Godot 4의 기본 OfflineMultiplayerPeer는 미연결 상태로 간주한다.</summary>
     public bool HasActiveMultiplayerPeer =>
-        Multiplayer is not null && Multiplayer.HasMultiplayerPeer();
+        Multiplayer is not null &&
+        Multiplayer.HasMultiplayerPeer() &&
+        Multiplayer.MultiplayerPeer is not null &&
+        Multiplayer.MultiplayerPeer is not OfflineMultiplayerPeer;
 
     /// <summary>현재 노드가 Host(Server, Peer ID 1) 권한을 보유하는지 여부.</summary>
     public bool IsHostAuthority =>
@@ -58,6 +96,18 @@ public partial class SessionSecurityBridge : Node
 
     /// <summary>가장 최근 동기화된 경기 페이즈 시간 설정(공개 방 설정, 기본값: 표준 5분/2분).</summary>
     public MatchTimerConfig CurrentTimerConfig { get; private set; } = MatchTimerConfig.Standard;
+
+    /// <summary>가장 최근 동기화된 방 음성 규칙 설정(기본값: 야간 포식자 음성 밀담 ON).</summary>
+    public VoiceRoomSettings CurrentVoiceSettings { get; private set; } = VoiceRoomSettings.Default;
+
+    /// <summary>밤→낮 전환 직후 경과 시간(초). 1.0초 미만이면 Hot-Mic 보호 구간이다.</summary>
+    public double SecondsSinceNightToDayTransition =>
+        (Time.GetTicksMsec() / 1000.0) - _nightToDayTransitionSeconds;
+
+    /// <summary>현재 밤→낮 전환 직후 1초 오발 방지(Hot-Mic Cutoff) 구간인지 여부.</summary>
+    public bool IsInHotMicCutoff =>
+        CurrentPhaseSnapshot.Phase is GamePhase.DayDiscussion or GamePhase.DayVote &&
+        VoiceRoutingPolicy.IsInHotMicCutoffWindow(SecondsSinceNightToDayTransition);
 
     /// <summary>가장 최근 동기화된 낮 토론 조기 투표 동의 현황.</summary>
     public EarlyVoteSkipSnapshot CurrentEarlyVoteSkip { get; private set; } = EarlyVoteSkipSnapshot.Empty();
@@ -83,6 +133,9 @@ public partial class SessionSecurityBridge : Node
     public event Action<long, bool>? OnSessionStarted;
     public event Action? OnSessionDisconnected;
     public event Action? OnConnectionFailed;
+    public event Action<TransportConnectionSnapshot>? OnTransportSnapshotChanged;
+    public event Action<IReadOnlyList<PublicLobbyEntry>>? OnPublicLobbiesUpdated;
+    public event Action<string>? OnTransportStatusMessage;
 
     // UI(Passive View) 및 하위 구독자용 공개/개별 게임 이벤트
     public event Action<ClientRoleAssignment>? OnLocalRoleAssigned;
@@ -97,6 +150,9 @@ public partial class SessionSecurityBridge : Node
     public event Action<IReadOnlyList<LobbyPlayerInfo>>? OnPlayersUpdated;
     public event Action<CustomRoleSetup>? OnRoleSetupUpdated;
     public event Action<MatchTimerConfig>? OnTimerConfigUpdated;
+    public event Action<VoiceRoomSettings>? OnVoiceSettingsUpdated;
+    public event Action<VoiceFramePacket>? OnVoiceFrameReceived;
+    public event Action? OnHotMicCutoffStarted;
     public event Action<EarlyVoteSkipSnapshot>? OnEarlyVoteSkipUpdated;
     public event Action<string>? OnThemeSyncReceived;
     public event Action<ChatMessagePacket>? OnChatMessageReceived;
@@ -109,12 +165,25 @@ public partial class SessionSecurityBridge : Node
 
     public override void _Ready()
     {
+        EnsureTransportsInitialized();
+
         if (Multiplayer is not null)
         {
             Multiplayer.ConnectedToServer += HandleConnectedToServer;
             Multiplayer.ConnectionFailed += HandleConnectionFailed;
             Multiplayer.ServerDisconnected += HandleServerDisconnected;
         }
+    }
+
+    public override void _Process(double delta)
+    {
+        if (!_transportsInitialized)
+        {
+            return;
+        }
+
+        _steamTransport.Poll();
+        _enetTransport.Poll();
     }
 
     public override void _ExitTree()
@@ -125,9 +194,84 @@ public partial class SessionSecurityBridge : Node
             Multiplayer.ConnectionFailed -= HandleConnectionFailed;
             Multiplayer.ServerDisconnected -= HandleServerDisconnected;
         }
+
+        DetachTransportEvents(_enetTransport);
+        DetachTransportEvents(_steamTransport);
+        _enetTransport.Shutdown();
+        _steamTransport.DisposeSignals();
     }
 
-    #region Local ENet Session Helpers
+    #region Dual Transport Selection & Session Helpers
+
+    private void EnsureTransportsInitialized()
+    {
+        if (_transportsInitialized)
+        {
+            return;
+        }
+
+        _transportsInitialized = true;
+        AttachTransportEvents(_enetTransport);
+        AttachTransportEvents(_steamTransport);
+
+        var isAutoPlay = HasAutoPlayCmdlineFlag();
+        var steamReady = _steamTransport.InitializeRuntime(isAutoPlay);
+        _activeTransport = (!isAutoPlay && steamReady) ? _steamTransport : _enetTransport;
+
+        // Steam 클라이언트에서 친구 초대 수락(+connect_lobby <lobby_id>)으로 게임이 실행된 경우 자동 입장 처리
+        if (!isAutoPlay && steamReady && SteamSessionTransport.TryGetLaunchConnectLobbyId(out var launchLobbyId))
+        {
+            Callable.From(() => JoinSteamByLobbyId(launchLobbyId)).CallDeferred();
+        }
+    }
+
+    private static bool HasAutoPlayCmdlineFlag()
+    {
+        foreach (var arg in OS.GetCmdlineUserArgs())
+        {
+            if (string.Equals(arg, "--autoplay", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private void AttachTransportEvents(ISessionTransport transport)
+    {
+        transport.OnPeerReady += HandleTransportPeerReady;
+        transport.OnConnectionSnapshotChanged += HandleTransportSnapshotChanged;
+        transport.OnPublicLobbiesUpdated += HandleTransportPublicLobbiesUpdated;
+        transport.OnTransportError += HandleTransportError;
+    }
+
+    private void DetachTransportEvents(ISessionTransport transport)
+    {
+        transport.OnPeerReady -= HandleTransportPeerReady;
+        transport.OnConnectionSnapshotChanged -= HandleTransportSnapshotChanged;
+        transport.OnPublicLobbiesUpdated -= HandleTransportPublicLobbiesUpdated;
+        transport.OnTransportError -= HandleTransportError;
+    }
+
+    /// <summary>
+    /// 미연결 상태에서 전송 백엔드(ENet 직접 연결 ↔ Steam 릴레이)를 전환한다.
+    /// </summary>
+    public bool SelectBackend(NetworkBackendKind backend)
+    {
+        EnsureTransportsInitialized();
+        if (HasActiveMultiplayerPeer)
+        {
+            return false;
+        }
+
+        _activeTransport = backend == NetworkBackendKind.SteamRelay
+            ? _steamTransport
+            : _enetTransport;
+
+        OnTransportSnapshotChanged?.Invoke(_activeTransport.ConnectionSnapshot);
+        return true;
+    }
 
     /// <summary>
     /// 로컬 멀티 테스트(ENetMultiplayerPeer)용 리슨 서버를 연다.
@@ -138,28 +282,24 @@ public partial class SessionSecurityBridge : Node
         string? hostDisplayName = null,
         int hostSkinId = SealSkinCatalog.DefaultSkinId)
     {
+        EnsureTransportsInitialized();
         DisconnectSession();
 
-        var peer = new ENetMultiplayerPeer();
-        var error = peer.CreateServer(port, maxClients);
-        if (error != Error.Ok)
-        {
-            return error;
-        }
-
-        Multiplayer.MultiplayerPeer = peer;
-        ConnectedAddress = "127.0.0.1";
-        ConnectedPort = port;
-        var validSkin = SealSkinCatalog.IsValidDefaultSkinId(hostSkinId)
+        _activeTransport = _enetTransport;
+        _pendingHostDisplayName = hostDisplayName;
+        _pendingHostSkinId = SealSkinCatalog.IsValidDefaultSkinId(hostSkinId)
             ? hostSkinId
             : SealSkinCatalog.DefaultSkinId;
-        HostRegisterOrUpdatePlayer(HostPeerId, hostDisplayName ?? $"Player {HostPeerId}", isAlive: true, skinId: validSkin);
-        HostBroadcastPlayers();
-        HostBroadcastRoleSetup(CustomRoleSetup.FromPreset(RolePresetTable.MinPlayers));
-        HostBroadcastTimerConfig(CurrentTimerConfig);
-        HostBroadcastPhase(GamePhase.Lobby, 0, 0f);
-        OnSessionStarted?.Invoke(HostPeerId, true);
-        return Error.Ok;
+
+        var request = new TransportStartHostRequest(
+            Port: port,
+            MaxPlayers: maxClients,
+            HostDisplayName: hostDisplayName ?? $"Player {HostPeerId}",
+            ThemeId: "arctic",
+            Visibility: RoomVisibility.CodeOnly);
+
+        var result = _enetTransport.TryStartHost(request);
+        return result.Ok ? Error.Ok : result.GodotError;
     }
 
     /// <summary>
@@ -167,24 +307,107 @@ public partial class SessionSecurityBridge : Node
     /// </summary>
     public Error JoinLocalHost(string address = "127.0.0.1", int port = 7777)
     {
+        EnsureTransportsInitialized();
         DisconnectSession();
 
-        var peer = new ENetMultiplayerPeer();
-        var error = peer.CreateClient(address, port);
-        if (error != Error.Ok)
+        _activeTransport = _enetTransport;
+        var result = _enetTransport.TryJoinByAddress(address, port);
+        return result.Ok ? Error.Ok : result.GodotError;
+    }
+
+    /// <summary>
+    /// Steamworks 릴레이 방을 생성한다. (GodotSteam 미설치/미실행 시 안전하게 실패 결과 반환)
+    /// </summary>
+    public TransportResult CreateSteamHost(
+        RoomVisibility visibility = RoomVisibility.CodeOnly,
+        int maxPlayers = RolePresetTable.MaxPlayers,
+        string? hostDisplayName = null,
+        int hostSkinId = SealSkinCatalog.DefaultSkinId,
+        string themeId = "arctic")
+    {
+        EnsureTransportsInitialized();
+        if (!_steamTransport.IsAvailable)
         {
-            return error;
+            return TransportResult.Failure(Error.Unavailable, _steamTransport.AvailabilityStatusText);
         }
 
-        Multiplayer.MultiplayerPeer = peer;
-        ConnectedAddress = string.IsNullOrWhiteSpace(address) ? "127.0.0.1" : address.Trim();
-        ConnectedPort = port;
-        return Error.Ok;
+        DisconnectSession();
+        _activeTransport = _steamTransport;
+        _pendingHostDisplayName = hostDisplayName;
+        _pendingHostSkinId = SealSkinCatalog.IsValidDefaultSkinId(hostSkinId)
+            ? hostSkinId
+            : SealSkinCatalog.DefaultSkinId;
+
+        var request = new TransportStartHostRequest(
+            Port: 0,
+            MaxPlayers: maxPlayers,
+            HostDisplayName: hostDisplayName ?? $"Player {HostPeerId}",
+            ThemeId: themeId,
+            Visibility: visibility);
+
+        return _steamTransport.TryStartHost(request);
+    }
+
+    /// <summary>
+    /// 6자리 방 코드로 Steam 릴레이 방에 참가한다.
+    /// </summary>
+    public TransportResult JoinSteamByRoomCode(string rawRoomCode)
+    {
+        EnsureTransportsInitialized();
+        if (!_steamTransport.IsAvailable)
+        {
+            return TransportResult.Failure(Error.Unavailable, _steamTransport.AvailabilityStatusText);
+        }
+
+        DisconnectSession();
+        _activeTransport = _steamTransport;
+        return _steamTransport.TryJoinByRoomCode(rawRoomCode);
+    }
+
+    /// <summary>
+    /// 공개 로비 목록에서 선택한 Steam Lobby ID로 참가한다.
+    /// </summary>
+    public TransportResult JoinSteamByLobbyId(ulong lobbyId)
+    {
+        EnsureTransportsInitialized();
+        if (!_steamTransport.IsAvailable)
+        {
+            return TransportResult.Failure(Error.Unavailable, _steamTransport.AvailabilityStatusText);
+        }
+
+        DisconnectSession();
+        _activeTransport = _steamTransport;
+        return _steamTransport.TryJoinByLobbyId(lobbyId);
+    }
+
+    public bool RequestSteamPublicLobbies()
+    {
+        EnsureTransportsInitialized();
+        return _steamTransport.RequestPublicLobbies();
+    }
+
+    public bool TryOpenSteamFriendInviteOverlay(out string statusMessage)
+    {
+        EnsureTransportsInitialized();
+        return _steamTransport.TryOpenFriendInviteOverlay(out statusMessage);
+    }
+
+    public void HostSyncLobbyThemeMetadata(string themeId)
+    {
+        if (!IsHostAuthority)
+        {
+            return;
+        }
+
+        var hostName = _publicPlayers.TryGetValue(HostPeerId, out var info)
+            ? info.DisplayName
+            : $"Player {HostPeerId}";
+        _activeTransport.UpdateHostLobbyMetadata(hostName, themeId, _publicPlayers.Count);
     }
 
     public void DisconnectSession()
     {
-        var wasConnected = HasActiveMultiplayerPeer;
+        var wasConnected = HasActiveMultiplayerPeer || _activeTransport.ConnectionSnapshot.IsConnected;
 
         if (Multiplayer?.MultiplayerPeer is not null)
         {
@@ -192,14 +415,68 @@ public partial class SessionSecurityBridge : Node
             Multiplayer.MultiplayerPeer = null;
         }
 
+        _enetTransport.Shutdown();
+        _steamTransport.Shutdown();
+
         ClearAllLocalCaches();
 
         if (wasConnected)
         {
             OnPlayersUpdated?.Invoke(Array.Empty<LobbyPlayerInfo>());
             OnPhaseChanged?.Invoke(CurrentPhaseSnapshot);
+            OnTransportSnapshotChanged?.Invoke(_activeTransport.ConnectionSnapshot);
             OnSessionDisconnected?.Invoke();
         }
+    }
+
+    private void HandleTransportPeerReady(MultiplayerPeer peer, bool isHost)
+    {
+        Multiplayer.MultiplayerPeer = peer;
+
+        var snap = _activeTransport.ConnectionSnapshot;
+        ConnectedAddress = string.IsNullOrWhiteSpace(snap.Address) ? "127.0.0.1" : snap.Address;
+        ConnectedPort = snap.Port;
+
+        if (!isHost)
+        {
+            OnTransportSnapshotChanged?.Invoke(snap);
+            return;
+        }
+
+        var hostName = string.IsNullOrWhiteSpace(_pendingHostDisplayName)
+            ? $"Player {HostPeerId}"
+            : _pendingHostDisplayName.Trim();
+        var validSkin = SealSkinCatalog.IsValidDefaultSkinId(_pendingHostSkinId)
+            ? _pendingHostSkinId
+            : SealSkinCatalog.DefaultSkinId;
+
+        HostRegisterOrUpdatePlayer(HostPeerId, hostName, isAlive: true, skinId: validSkin);
+        HostBroadcastPlayers();
+        HostBroadcastRoleSetup(CustomRoleSetup.FromPreset(RolePresetTable.MinPlayers));
+        HostBroadcastTimerConfig(CurrentTimerConfig);
+        HostBroadcastVoiceSettings(CurrentVoiceSettings);
+        HostBroadcastPhase(GamePhase.Lobby, 0, 0f);
+        OnTransportSnapshotChanged?.Invoke(snap);
+        OnSessionStarted?.Invoke(HostPeerId, true);
+    }
+
+    private void HandleTransportSnapshotChanged(TransportConnectionSnapshot snapshot)
+    {
+        if (snapshot.BackendKind == _activeTransport.BackendKind)
+        {
+            OnTransportSnapshotChanged?.Invoke(snapshot);
+        }
+    }
+
+    private void HandleTransportPublicLobbiesUpdated(IReadOnlyList<PublicLobbyEntry> lobbies)
+    {
+        _lastPublicLobbies = lobbies;
+        OnPublicLobbiesUpdated?.Invoke(lobbies);
+    }
+
+    private void HandleTransportError(string errorMessage)
+    {
+        OnTransportStatusMessage?.Invoke(errorMessage);
     }
 
     private void ClearAllLocalCaches()
@@ -216,8 +493,10 @@ public partial class SessionSecurityBridge : Node
         LastGameResult = null;
         CurrentRoleSetup = CustomRoleSetup.FromPreset(RolePresetTable.MinPlayers);
         CurrentTimerConfig = MatchTimerConfig.Standard;
+        CurrentVoiceSettings = VoiceRoomSettings.Default;
         CurrentEarlyVoteSkip = EarlyVoteSkipSnapshot.Empty();
         CurrentPhaseSnapshot = new PhaseSnapshot(GamePhase.Lobby, 0, 0f);
+        _nightToDayTransitionSeconds = -1000.0;
     }
 
     private void HandleConnectedToServer()
@@ -233,7 +512,10 @@ public partial class SessionSecurityBridge : Node
             Multiplayer.MultiplayerPeer = null;
         }
 
+        _enetTransport.Shutdown();
+        _steamTransport.Shutdown();
         ClearAllLocalCaches();
+        OnTransportSnapshotChanged?.Invoke(_activeTransport.ConnectionSnapshot);
         OnConnectionFailed?.Invoke();
     }
 
@@ -245,9 +527,12 @@ public partial class SessionSecurityBridge : Node
             Multiplayer.MultiplayerPeer = null;
         }
 
+        _enetTransport.Shutdown();
+        _steamTransport.Shutdown();
         ClearAllLocalCaches();
         OnPlayersUpdated?.Invoke(Array.Empty<LobbyPlayerInfo>());
         OnPhaseChanged?.Invoke(CurrentPhaseSnapshot);
+        OnTransportSnapshotChanged?.Invoke(_activeTransport.ConnectionSnapshot);
         OnSessionDisconnected?.Invoke();
     }
 
@@ -266,6 +551,7 @@ public partial class SessionSecurityBridge : Node
         _hostPendingNightActions.Clear();
         _hostPendingDayVotes.Clear();
         _hostEarlyVoteSkipPeers.Clear();
+        _nightToDayTransitionSeconds = -1000.0;
 
         foreach (var peerId in _publicPlayers.Keys.ToArray())
         {
@@ -382,6 +668,17 @@ public partial class SessionSecurityBridge : Node
             safe.ResultSeconds);
     }
 
+    public void HostBroadcastVoiceSettings(VoiceRoomSettings settings)
+    {
+        if (!IsHostAuthority)
+        {
+            return;
+        }
+
+        ArgumentNullException.ThrowIfNull(settings);
+        Rpc(MethodName.ClientReceiveVoiceSettings, settings.AllowNightPredatorVoice);
+    }
+
     public void HostClearEarlyVoteSkips()
     {
         if (!IsHostAuthority)
@@ -439,6 +736,7 @@ public partial class SessionSecurityBridge : Node
         _hostPendingNightActions.Clear();
         _hostPendingDayVotes.Clear();
         _hostEarlyVoteSkipPeers.Clear();
+        _nightToDayTransitionSeconds = -1000.0;
 
         foreach (var state in assignedRoles)
         {
@@ -814,6 +1112,29 @@ public partial class SessionSecurityBridge : Node
         RpcId(HostPeerId, MethodName.ServerReceiveEarlyVoteSkip, agree);
     }
 
+    /// <summary>
+    /// 클라이언트가 IMA-ADPCM으로 압축한 음성 프레임(20~40ms)을 Host(Peer ID 1)로 Unreliable 전송한다.
+    /// Host는 발신자의 TrueRole·생존 여부·페이즈·Hot-Mic 1초 차단을 VoiceRoutingPolicy로 검증한 뒤
+    /// 수신이 허용된 피어에게만 1:1 RpcId로 릴레이한다.
+    /// </summary>
+    public void RequestSendVoiceFrame(uint sequenceNumber, byte[] adpcmPayload)
+    {
+        if (!HasActiveMultiplayerPeer ||
+            adpcmPayload is null ||
+            adpcmPayload.Length < ImaAdpcmCodec.HeaderBytes ||
+            adpcmPayload.Length > MaxVoicePayloadBytes)
+        {
+            return;
+        }
+
+        if (IsInHotMicCutoff)
+        {
+            return;
+        }
+
+        RpcId(HostPeerId, MethodName.ServerReceiveVoiceFrame, (long)sequenceNumber, adpcmPayload);
+    }
+
     #endregion
 
     #region Server RPC Receivers (Host Authority Only)
@@ -890,6 +1211,11 @@ public partial class SessionSecurityBridge : Node
         var senderPeerId = GetReliableSenderPeerId();
         var isAlive = !_publicPlayers.TryGetValue(senderPeerId, out var existing) || existing.IsAlive;
         HostRegisterOrUpdatePlayer(senderPeerId, displayName, isAlive);
+        if (senderPeerId == HostPeerId)
+        {
+            _activeTransport.UpdateHostLobbyMetadata(displayName.Trim(), string.Empty, _publicPlayers.Count);
+        }
+
         HostBroadcastPlayers();
     }
 
@@ -1040,6 +1366,44 @@ public partial class SessionSecurityBridge : Node
         OnHostEarlyVoteSkipUpdated?.Invoke(actionResult.Snapshot);
     }
 
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.Unreliable)]
+    private void ServerReceiveVoiceFrame(long sequenceNumber, byte[] adpcmPayload)
+    {
+        if (!IsHostAuthority ||
+            adpcmPayload is null ||
+            adpcmPayload.Length < ImaAdpcmCodec.HeaderBytes ||
+            adpcmPayload.Length > MaxVoicePayloadBytes)
+        {
+            return;
+        }
+
+        var senderPeerId = GetReliableSenderPeerId();
+        var plan = VoiceRoutingPolicy.ResolveRelay(
+            CurrentPhaseSnapshot.Phase.ToCommunicationPhase(),
+            senderPeerId,
+            _publicPlayers.Keys,
+            _hostRoleStates,
+            CurrentVoiceSettings.AllowNightPredatorVoice,
+            SecondsSinceNightToDayTransition);
+
+        if (!plan.CanSend || plan.Channel == VoiceChannelKind.Muted || plan.RecipientPlayerIds.Count == 0)
+        {
+            return;
+        }
+
+        // 보안 최우선 릴레이: VoiceRoutingPolicy가 승인한 수신 피어에게만 1:1 RpcId 전송
+        foreach (var recipientPeerId in plan.RecipientPlayerIds)
+        {
+            RpcId(
+                recipientPeerId,
+                MethodName.ClientReceiveVoiceFrame,
+                senderPeerId,
+                (int)plan.Channel,
+                sequenceNumber,
+                adpcmPayload);
+        }
+    }
+
     #endregion
 
     #region Client RPC Receivers (Authority -> Targeted or Broadcast)
@@ -1052,6 +1416,7 @@ public partial class SessionSecurityBridge : Node
         LastPublicNightReport = null;
         LastPublicDayVoteReport = null;
         LastGameResult = null;
+        _nightToDayTransitionSeconds = -1000.0;
         CurrentEarlyVoteSkip = EarlyVoteSkipSnapshot.Empty();
         OnEarlyVoteSkipUpdated?.Invoke(CurrentEarlyVoteSkip);
         OnMatchReset?.Invoke();
@@ -1151,9 +1516,29 @@ public partial class SessionSecurityBridge : Node
     [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
     private void ClientReceivePhaseState(int phaseRaw, int roundNumber, float remainingSeconds)
     {
-        var snapshot = new PhaseSnapshot((GamePhase)phaseRaw, roundNumber, remainingSeconds);
+        var previousPhase = CurrentPhaseSnapshot.Phase;
+        var nextPhase = (GamePhase)phaseRaw;
+        var triggerHotMicCutoff = VoiceRoutingPolicy.ShouldTriggerHotMicCutoff(
+            previousPhase.ToCommunicationPhase(),
+            nextPhase.ToCommunicationPhase());
+
+        if (triggerHotMicCutoff)
+        {
+            _nightToDayTransitionSeconds = Time.GetTicksMsec() / 1000.0;
+        }
+        else if (nextPhase is GamePhase.Lobby or GamePhase.RoleAssign or GamePhase.Night or GamePhase.Result)
+        {
+            _nightToDayTransitionSeconds = -1000.0;
+        }
+
+        var snapshot = new PhaseSnapshot(nextPhase, roundNumber, remainingSeconds);
         CurrentPhaseSnapshot = snapshot;
         OnPhaseChanged?.Invoke(snapshot);
+
+        if (triggerHotMicCutoff)
+        {
+            OnHotMicCutoffStarted?.Invoke();
+        }
     }
 
     [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.UnreliableOrdered)]
@@ -1259,6 +1644,32 @@ public partial class SessionSecurityBridge : Node
             ThresholdReached: thresholdReached,
             AgreedPlayerIds: agreedPlayerIds ?? Array.Empty<long>());
         OnEarlyVoteSkipUpdated?.Invoke(CurrentEarlyVoteSkip);
+    }
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+    private void ClientReceiveVoiceSettings(bool allowNightPredatorVoice)
+    {
+        CurrentVoiceSettings = new VoiceRoomSettings(allowNightPredatorVoice);
+        OnVoiceSettingsUpdated?.Invoke(CurrentVoiceSettings);
+    }
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.Unreliable)]
+    private void ClientReceiveVoiceFrame(long senderPeerId, int channelRaw, long sequenceNumber, byte[] adpcmPayload)
+    {
+        if (senderPeerId == GetLocalPeerId() ||
+            adpcmPayload is null ||
+            adpcmPayload.Length < ImaAdpcmCodec.HeaderBytes ||
+            adpcmPayload.Length > MaxVoicePayloadBytes)
+        {
+            return;
+        }
+
+        var packet = new VoiceFramePacket(
+            SenderPeerId: senderPeerId,
+            Channel: (VoiceChannelKind)channelRaw,
+            SequenceNumber: (uint)Math.Max(0L, sequenceNumber),
+            AdpcmPayload: adpcmPayload);
+        OnVoiceFrameReceived?.Invoke(packet);
     }
 
     [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
