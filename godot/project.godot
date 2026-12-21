@@ -46,3 +46,7 @@ joypads/ignore_joypad_on_unfocused_application=true
 
 rendering_device/driver.windows="d3d12"
 lights_and_shadows/multi_bounce_occlusion/enabled=true
+
+[steam]
+
+initialization/app_data/app_id=480

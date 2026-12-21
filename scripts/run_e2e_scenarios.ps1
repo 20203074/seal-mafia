@@ -456,7 +456,7 @@ New-Item -ItemType Directory -Path $logsRoot -Force | Out-Null
 Get-ChildItem -LiteralPath $artifactsRoot -Filter 'S*_*.mp4' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 
 $scenarios = @(
-    [pscustomobject]@{ Name = 'S1_LobbyAndTheme';          Players = 5; Port = 17701; Seed = 1001; Desc = '5인 로비 + 타이머 5:00/2:00 + 야간 포식자 음성 밀담 토글 + ⚙ 음성 설정 모달 + 테마 전환' },
+    [pscustomobject]@{ Name = 'S1_LobbyAndTheme';          Players = 5; Port = 17701; Seed = 1001; Desc = 'Phase 8 듀얼 전송(Steam 탭 폴백·입장 전/후 분리) + 5인 로비·타이머·음성 설정·테마 전환' },
     [pscustomobject]@{ Name = 'S2_SecrecyAndInsane';       Players = 5; Port = 17702; Seed = 1002; Desc = '역할 카드 플립 + 점박이 물범 위장 + 밤 [포식자 밀담] 및 비밀 SFX 비노출 검증' },
     [pscustomobject]@{ Name = 'S3_NightProtectAndDistort'; Players = 5; Port = 17703; Seed = 1003; Desc = '[아쿠아리움 무대] 하프 물범 보호 + 점박이 물범 왜곡 + 낮 말풍선/의심 핑 연출' },
     [pscustomobject]@{ Name = 'S4_Blocker7Players';        Players = 7; Port = 17704; Seed = 1004; Desc = '7인 밤 포식자 음성 밀담·붉은 발화 링 격리 + 레오파드 방해 + 탈락자 [관전] 음성/채팅 격리' },
@@ -805,7 +805,7 @@ $recToolText = if ($hasFfmpeg) {
 }
 
 $sb = New-Object System.Text.StringBuilder
-[void]$sb.AppendLine('# E2E 멀티플레이 자동 테스트 실행 리포트 (Phase 7-2)')
+[void]$sb.AppendLine('# E2E 멀티플레이 자동 테스트 실행 리포트 (Phase 8-2)')
 [void]$sb.AppendLine('')
 [void]$sb.AppendLine("- **실행 시각:** $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')")
 [void]$sb.AppendLine("- **Godot 엔진:** ${bt}$godotVersion${bt} (GUI 바이너리 + ${bt}--log-file${bt} + ${bt}--always-on-top${bt}, CMD 창 비노출)")

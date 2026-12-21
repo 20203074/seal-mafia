@@ -135,6 +135,8 @@ public partial class AutoPlayScenarioRunner : Node
     private bool _match2FeedDefaultCollapsedVerified;
     private bool _initialStandardTimerVerified;
     private bool _initialNightPredatorVoiceOnVerified;
+    private bool _s1PreConnectSteamTabVerified;
+    private bool _s1PostConnectHeaderSplitVerified;
     private bool _settingsModalCycleVerified;
     private bool _audioBusesVerified;
     private bool _s2NightSfxSecrecyVerified = true;
@@ -293,6 +295,25 @@ public partial class AutoPlayScenarioRunner : Node
                 return;
             }
 
+            if (_config.Scenario == "S1_LobbyAndTheme")
+            {
+                // S1은 접속 전 화면에서 🌐 Steam 릴레이 탭 전환·안전 비활성화를 녹화 및 검증한 뒤 ENet 입장한다.
+                SignalReadyFlagOnce();
+                _ = RunWatchdogAsync(84.0f);
+
+                await WaitForFlagFileAsync("start.flag", 20.0f);
+                if (!CanContinue())
+                {
+                    return;
+                }
+
+                await RunS1PreConnectSteamTabShowcaseAsync();
+                if (!CanContinue())
+                {
+                    return;
+                }
+            }
+
             if (_config.IsHost)
             {
                 var err = _securityBridge!.CreateLocalHost(
@@ -310,11 +331,11 @@ public partial class AutoPlayScenarioRunner : Node
             }
             else
             {
-                await WaitSecondsAsync(0.25f);
+                await WaitSecondsAsync(0.28f);
                 AttemptClientJoin();
             }
 
-            // ENet 연결 완료 및 초기 로비 UI 반영 후 ready_slot_<N>.flag 생성 (녹화 시작 핸드셰이크)
+            // ENet 연결 완료 및 초기 로비 UI 반영 대기
             var waitConn = 0f;
             while (CanContinue() && !_sessionConnected && waitConn < 6.0f)
             {
@@ -325,15 +346,76 @@ public partial class AutoPlayScenarioRunner : Node
             if (CanContinue())
             {
                 await WaitProcessFramesAsync(3);
-                SignalReadyFlagOnce();
+                if (_config.Scenario == "S1_LobbyAndTheme")
+                {
+                    _s1PostConnectHeaderSplitVerified =
+                        _lobbyPanelView is not null &&
+                        !_lobbyPanelView.IsBackendSwitcherVisible &&
+                        _lobbyPanelView.IsConnectedCompactBadgeVisible &&
+                        _lobbyPanelView.ConnectedCompactBadgeText.Contains("LAN · IP", StringComparison.Ordinal);
+                }
+                else
+                {
+                    SignalReadyFlagOnce();
+                    _ = RunWatchdogAsync(84.0f);
+                }
             }
-
-            _ = RunWatchdogAsync(84.0f);
         }
         catch (Exception ex)
         {
             SignalReadyFlagOnce();
             await FailAndQuitAsync($"Startup exception: {ex}");
+        }
+    }
+
+    private async Task RunS1PreConnectSteamTabShowcaseAsync()
+    {
+        if (_lobbyPanelView is null)
+        {
+            return;
+        }
+
+        await WaitSecondsAsync(0.25f);
+        if (!CanContinue())
+        {
+            return;
+        }
+
+        // 모든 슬롯이 접속 전 🌐 Steam 릴레이 탭 전환·안내 문구·버튼 비활성화를 검증하고,
+        // 상단 2창 + 하단 좌측 1창(Slot 0, 1, 2)은 1.45초간 화면에 유지해 녹화 QA 프레임으로 남긴다.
+        _lobbyPanelView.SelectBackendModeForTest(NetworkBackendKind.SteamRelay);
+        await WaitProcessFramesAsync(2);
+        if (!CanContinue())
+        {
+            return;
+        }
+
+        _s1PreConnectSteamTabVerified =
+            _lobbyPanelView.IsBackendSwitcherVisible &&
+            _lobbyPanelView.IsSteamPanelVisible &&
+            _lobbyPanelView.AreSteamActionButtonsDisabled &&
+            _lobbyPanelView.SteamNoticeText.Contains("GodotSteam", StringComparison.Ordinal);
+
+        if (_config.Slot <= 2)
+        {
+            await WaitSecondsAsync(1.45f);
+            if (!CanContinue())
+            {
+                return;
+            }
+
+            _lobbyPanelView.SelectBackendModeForTest(NetworkBackendKind.ENetDirect);
+        }
+        else
+        {
+            await WaitSecondsAsync(0.15f);
+            if (!CanContinue())
+            {
+                return;
+            }
+
+            _lobbyPanelView.SelectBackendModeForTest(NetworkBackendKind.ENetDirect);
+            await WaitSecondsAsync(1.30f);
         }
     }
 
@@ -1616,6 +1698,14 @@ public partial class AutoPlayScenarioRunner : Node
         {
             case "S1_LobbyAndTheme":
                 AssertCheck(_peakLobbyPlayerCount >= 5, "로비 5인 접속 동기화");
+                AssertCheck(
+                    _securityBridge is not null &&
+                    !_securityBridge.IsSteamAvailable &&
+                    _securityBridge.SelectedBackendKind == NetworkBackendKind.ENetDirect &&
+                    (_lobbyPanelView is null || _lobbyPanelView.HasDualTransportUi),
+                    "듀얼 전송 UI 렌더링 및 --autoplay/미설치 환경 ENet 자동 폴백 확인");
+                AssertCheck(_s1PreConnectSteamTabVerified, "접속 전 🌐 Steam 릴레이 탭 전환·안내 문구·버튼 안전 비활성화 확인");
+                AssertCheck(_s1PostConnectHeaderSplitVerified, "방 입장 후 상단 모드 전환 바 숨김 및 콤팩트 🔌 LAN · IP 배지 표시 확인");
                 AssertCheck(_initialStandardTimerVerified, "로비 초기 실전 기본 타이머 '표준 (낮 5:00 / 밤 2:00)' 표시 확인");
                 AssertCheck(_initialNightPredatorVoiceOnVerified, "로비 '야간 포식자 음성 밀담: ON' 기본값 표시 확인");
                 AssertCheck(HasCompletedS1TimerCycle(), "Host 경기 시간 프리셋 변경(표준 → 빠름 → 표준) 전체 동기화");

@@ -694,6 +694,7 @@ public partial class GameStateMachine : Node
         if (IsHostAuthority && SecurityBridge is not null && !string.IsNullOrWhiteSpace(theme.ThemeId))
         {
             SecurityBridge.HostBroadcastThemeId(theme.ThemeId);
+            SecurityBridge.HostSyncLobbyThemeMetadata(theme.ThemeId);
         }
     }
 

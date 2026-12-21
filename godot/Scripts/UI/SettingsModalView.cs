@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Game.Domain;
 using Game.Network;
 using Game.Theme;
 using Godot;
@@ -74,8 +75,10 @@ public partial class SettingsModalView : Control
     private Label _displayNoteLabel = null!;
 
     // 탭 2: 방 / 접속 정보
+    private Label _transportBackendBadgeLabel = null!;
     private Label _roomEndpointLabel = null!;
     private Button _copyRoomButton = null!;
+    private Button _inviteSteamFriendsButton = null!;
     private Label _copyFeedbackLabel = null!;
 
     private bool _isBuilt;
@@ -118,6 +121,7 @@ public partial class SettingsModalView : Control
 
         _securityBridge.OnSessionStarted += HandleSessionChanged;
         _securityBridge.OnSessionDisconnected += HandleSessionDisconnected;
+        _securityBridge.OnTransportSnapshotChanged += HandleTransportSnapshotChanged;
         _securityBridge.OnPlayersUpdated += HandlePlayersUpdated;
         _themeManager.OnThemeChanged += HandleThemeChanged;
 
@@ -236,6 +240,7 @@ public partial class SettingsModalView : Control
         {
             _securityBridge.OnSessionStarted -= HandleSessionChanged;
             _securityBridge.OnSessionDisconnected -= HandleSessionDisconnected;
+            _securityBridge.OnTransportSnapshotChanged -= HandleTransportSnapshotChanged;
             _securityBridge.OnPlayersUpdated -= HandlePlayersUpdated;
         }
 
@@ -644,13 +649,23 @@ public partial class SettingsModalView : Control
 
         parent.AddChild(new HSeparator());
 
-        var roomHeader = new Label { Text = "🌐 현재 방 / 접속 정보" };
+        var roomHeader = new Label { Text = "🌐 현재 방 / 연결 방식 정보" };
         roomHeader.AddThemeFontSizeOverride("font_size", 16);
         ThemeApplier.ApplyDisplayFontIfAvailable(roomHeader);
         parent.AddChild(roomHeader);
 
+        _transportBackendBadgeLabel = new Label
+        {
+            Name = "TransportBackendBadgeLabel",
+            Text = "🔌 ENet 직접 연결 (LAN · IP)",
+            AutowrapMode = TextServer.AutowrapMode.WordSmart
+        };
+        _transportBackendBadgeLabel.AddThemeFontSizeOverride("font_size", 13);
+        _transportBackendBadgeLabel.AddThemeColorOverride("font_color", new Color(0.68f, 0.94f, 1.0f, 0.96f));
+        parent.AddChild(_transportBackendBadgeLabel);
+
         var roomRow = new HBoxContainer();
-        roomRow.AddThemeConstantOverride("separation", 10);
+        roomRow.AddThemeConstantOverride("separation", 8);
         parent.AddChild(roomRow);
 
         _roomEndpointLabel = new Label
@@ -667,10 +682,20 @@ public partial class SettingsModalView : Control
         {
             Name = "CopyRoomEndpointButton",
             Text = "📋 IP:포트 복사",
-            CustomMinimumSize = new Vector2(148, 34)
+            CustomMinimumSize = new Vector2(138, 34)
         };
         _copyRoomButton.Pressed += OnCopyRoomEndpointPressed;
         roomRow.AddChild(_copyRoomButton);
+
+        _inviteSteamFriendsButton = new Button
+        {
+            Name = "ModalInviteSteamFriendsButton",
+            Text = "👥 친구 초대",
+            Visible = false,
+            CustomMinimumSize = new Vector2(114, 34)
+        };
+        _inviteSteamFriendsButton.Pressed += OnInviteSteamFriendsPressed;
+        roomRow.AddChild(_inviteSteamFriendsButton);
 
         _copyFeedbackLabel = new Label
         {
@@ -1010,10 +1035,33 @@ public partial class SettingsModalView : Control
 
     private void OnCopyRoomEndpointPressed()
     {
-        var endpoint = GetCurrentEndpointText();
-        DisplayServer.ClipboardSet(endpoint);
+        var isSteam = _securityBridge?.ConnectionSnapshot.BackendKind == NetworkBackendKind.SteamRelay;
+        var shareText = GetCurrentEndpointText();
+        if (string.IsNullOrWhiteSpace(shareText))
+        {
+            _copyFeedbackLabel.Text = "복사할 방 정보가 아직 없습니다.";
+            _copyFeedbackLabel.Visible = true;
+            return;
+        }
+
+        DisplayServer.ClipboardSet(shareText);
         _audioManager?.PlayUiClick();
-        _copyFeedbackLabel.Text = $"✓ '{endpoint}' 주소가 클립보드에 복사되었습니다.";
+        _copyFeedbackLabel.Text = isSteam
+            ? $"✓ 방 코드 '{RoomCodePolicy.FormatForDisplay(shareText)}' 가 클립보드에 복사되었습니다."
+            : $"✓ '{shareText}' 주소가 클립보드에 복사되었습니다.";
+        _copyFeedbackLabel.Visible = true;
+    }
+
+    private void OnInviteSteamFriendsPressed()
+    {
+        if (_securityBridge is null)
+        {
+            return;
+        }
+
+        _audioManager?.PlayUiClick();
+        _securityBridge.TryOpenSteamFriendInviteOverlay(out var message);
+        _copyFeedbackLabel.Text = message;
         _copyFeedbackLabel.Visible = true;
     }
 
@@ -1147,8 +1195,53 @@ public partial class SettingsModalView : Control
 
     private void RefreshRoomInfo()
     {
+        if (_securityBridge is null)
+        {
+            _transportBackendBadgeLabel.Text = "🔌 ENet 직접 연결 (LAN · IP)";
+            _roomEndpointLabel.Text = "미연결  ·  기본 주소 127.0.0.1:7777";
+            _copyRoomButton.Text = "📋 IP:포트 복사";
+            _inviteSteamFriendsButton.Visible = false;
+            return;
+        }
+
+        var snap = _securityBridge.ConnectionSnapshot;
+        var isSteam = snap.BackendKind == NetworkBackendKind.SteamRelay;
+        var steamStatus = _securityBridge.SteamAvailabilityStatusText;
+
+        _transportBackendBadgeLabel.Text = isSteam
+            ? $"🌐 Steam 릴레이  ·  {steamStatus}"
+            : $"🔌 ENet 직접 연결 (LAN · IP)  ·  Steam: {steamStatus}";
+
+        if (isSteam)
+        {
+            var codeDisp = RoomCodePolicy.FormatForDisplay(snap.RoomCode);
+            if (_securityBridge.HasActiveMultiplayerPeer && !string.IsNullOrEmpty(codeDisp))
+            {
+                var roleTag = _securityBridge.IsHostAuthority ? "Steam HOST" : "Steam CLIENT";
+                _roomEndpointLabel.Text = $"{roleTag}  ·  방 코드 {codeDisp}";
+                _copyRoomButton.Text = "📋 방 코드 복사";
+                _copyRoomButton.Disabled = false;
+                _inviteSteamFriendsButton.Visible = true;
+                _inviteSteamFriendsButton.Disabled = snap.SteamLobbyId == 0;
+            }
+            else
+            {
+                _roomEndpointLabel.Text = snap.StatusSummary;
+                _copyRoomButton.Text = "📋 방 코드 복사";
+                _copyRoomButton.Disabled = true;
+                _inviteSteamFriendsButton.Visible = true;
+                _inviteSteamFriendsButton.Disabled = true;
+            }
+
+            return;
+        }
+
+        _copyRoomButton.Text = "📋 IP:포트 복사";
+        _copyRoomButton.Disabled = false;
+        _inviteSteamFriendsButton.Visible = false;
+
         var endpoint = GetCurrentEndpointText();
-        if (_securityBridge is not null && _securityBridge.HasActiveMultiplayerPeer)
+        if (_securityBridge.HasActiveMultiplayerPeer)
         {
             var roleTag = _securityBridge.IsHostAuthority ? "HOST 방 운영 중" : "CLIENT 접속 중";
             _roomEndpointLabel.Text = $"{roleTag}  ·  {endpoint}";
@@ -1161,9 +1254,23 @@ public partial class SettingsModalView : Control
 
     private string GetCurrentEndpointText()
     {
+        if (_securityBridge is not null)
+        {
+            var share = _securityBridge.ConnectionSnapshot.FormatShareableEndpoint();
+            if (!string.IsNullOrWhiteSpace(share))
+            {
+                return share;
+            }
+        }
+
         var addr = _securityBridge?.ConnectedAddress;
         var port = _securityBridge?.ConnectedPort ?? 7777;
         return $"{(string.IsNullOrWhiteSpace(addr) ? "127.0.0.1" : addr)}:{port}";
+    }
+
+    private void HandleTransportSnapshotChanged(TransportConnectionSnapshot snapshot)
+    {
+        RefreshRoomInfo();
     }
 
     private void RefreshTabButtonStyles()

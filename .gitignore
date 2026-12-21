@@ -27,6 +27,18 @@ export_presets.cfg
 *.translation
 
 # ==========================================
+# Steamworks 로컬 개발 오버라이드 및 SDK/GDExtension 바이너리
+# ==========================================
+godot/addons/godotsteam/
+steam_appid.txt
+godot/steam_appid.txt
+godot/steam_config.cfg
+steam_api.dll
+steam_api64.dll
+libsteam_api.so
+libsteam_api.dylib
+
+# ==========================================
 # E2E 녹화 산출물 & 전처리 전 원본 고해상도 아트
 # ==========================================
 artifacts/
